@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SCMS Number Copy</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="card">
+      <header class="header">
+        <div class="title-group">
+          <div class="badge" aria-hidden="true">01</div>
+          <div>
+            <h1>SCMS Number Copy</h1>
+            <p class="subtitle">scms.programming-hero.org</p>
+          </div>
+        </div>
+        <label class="switch" title="Enable or disable copy buttons">
+          <input type="checkbox" id="enabledToggle" checked />
+          <span class="slider"></span>
+        </label>
+      </header>
+
+      <section class="info-box">
+        <div class="row">
+          <span class="label">Format rule</span>
+          <span class="value mono">+88 / 88 &rarr; <strong>01...</strong></span>
+        </div>
+        <div class="row">
+          <span class="label">Numbers copied</span>
+          <span class="value" id="copyCount">0</span>
+        </div>
+      </section>
+
+      <button type="button" class="report-btn" id="openReportBtn">
+        📊 Generate Campaign Report
+      </button>
+
+      <p class="hint" id="statusHint">
+        Copy buttons are active beside phone numbers on SCMS.
+      </p>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
