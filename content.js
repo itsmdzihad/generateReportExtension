@@ -36,7 +36,7 @@
   const buttonToTextNode = new WeakMap();
   const activeButtons = new Set();
 
-  let isEnabled = true;
+  let isEnabled = false;
   let observer = null;
   let scanTimer = null;
   let isMutatingSelf = false;
@@ -104,19 +104,6 @@
     }
   }
 
-  function incrementCopyCount() {
-    try {
-      if (!chrome?.storage?.local) return;
-      chrome.storage.local.get({ copyCount: 0 }, (res) => {
-        if (chrome.runtime?.lastError) return;
-        const next = (Number(res.copyCount) || 0) + 1;
-        chrome.storage.local.set({ copyCount: next });
-      });
-    } catch (_) {
-      // Ignore if extension context was reloaded
-    }
-  }
-
   function getInsertionPoint(textNode) {
     const parent = textNode.parentElement;
     if (!parent) return null;
@@ -171,7 +158,6 @@
       const copied = await copyToClipboard(livePhone, btn);
       if (!copied) return;
 
-      incrementCopyCount();
       isMutatingSelf = true;
       setButtonCopiedContent(btn);
       isMutatingSelf = false;
@@ -337,13 +323,12 @@
 
   function init() {
     if (!chrome?.storage?.local) {
-      scanRoot(document.body);
       startObserver();
       return;
     }
 
-    chrome.storage.local.get({ enabled: true }, (res) => {
-      isEnabled = res.enabled !== false;
+    chrome.storage.local.get({ enabled: false }, (res) => {
+      isEnabled = res.enabled === true;
       if (isEnabled && document.body) {
         scanRoot(document.body);
       }
@@ -352,7 +337,7 @@
 
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local' || !changes.enabled) return;
-      isEnabled = changes.enabled.newValue !== false;
+      isEnabled = changes.enabled.newValue === true;
       if (isEnabled) {
         scanRoot(document.body);
       } else {

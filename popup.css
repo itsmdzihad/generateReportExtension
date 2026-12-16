@@ -71,7 +71,22 @@ h1 {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   font-size: 12px;
+}
+
+.toggle-title {
+  color: #f4f4f5;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.toggle-desc {
+  color: #a1a1aa;
+  font-size: 11px;
+  line-height: 1.35;
+  margin-top: 3px;
 }
 
 .label {

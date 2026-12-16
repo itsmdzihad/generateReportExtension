@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "SCMS Number Copy",
+  "name": "SCMS Report Generator",
   "version": "1.1.0",
   "description": "Adds one-click 01-format phone copy buttons and a Calling Campaign Report generator on scms.programming-hero.org.",
   "permissions": ["storage", "activeTab"],
@@ -11,7 +11,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "SCMS Number Copy & Report",
+    "default_title": "SCMS Report Generator",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

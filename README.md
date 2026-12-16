@@ -1,4 +1,4 @@
-# SCMS Number Copy & Campaign Report
+# SCMS Report Generator
 
 A lightweight Chrome extension (Manifest V3) for `https://scms.programming-hero.org/*` that:
 1. Adds a compact **Copy** button beside Bangladeshi mobile numbers and copies them starting from `01...` (stripping `+88`, `0088`, or `88`).
@@ -16,6 +16,7 @@ A lightweight Chrome extension (Manifest V3) for `https://scms.programming-hero.
 - Select the call lists you called from (or click **Auto-detect called** to scan active lists for calls on that date).
 - Optionally edit the **Campaign Header** (remembered for future runs with the same lists).
 - Click **Generate & Copy Report** to build the category breakdown, merged summary, call status breakdown, and enrollment interest statistics and copy it to your clipboard.
+- Click **⚙️ Format: Default** in the modal header anytime to copy an AI prompt (for ChatGPT / Gemini), paste or upload a `.txt` / `.md` custom report template, test a sample multi-campaign preview, or switch back to the **Default** format.
 
 ## How to Install / Reload in Chrome
 1. Open `chrome://extensions` in Google Chrome.

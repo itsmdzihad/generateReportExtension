@@ -447,7 +447,241 @@
     return seen.join(' & ');
   }
 
-  function generateReportText({ campaignTitle, dateKey, callerName, categories }) {
+  const KNOWN_TEMPLATE_BLOCKS = new Set([
+    'categories',
+    'outcomes',
+    'if_merged',
+    'if_single',
+    'if_failed_wrong',
+    'if_outcomes',
+    'if_no_outcomes'
+  ]);
+
+  const DEFAULT_REPORT_TEMPLATE = [
+    '📊 **CALLING CAMPAIGN REPORT**',
+    '',
+    '**Campaign:** {{campaign}}',
+    '**Date:** {{date}}',
+    '**Caller:** {{caller}}',
+    '',
+    '━━━━━━━━━━━━━━━━━━',
+    '',
+    '📞 **CALLING STATISTICS (BY CATEGORY)**',
+    '',
+    '{{#categories}}',
+    '{{badge}} **{{name}}**',
+    '- Total Calls: {{total_calls}} | Answered: {{answered}} ({{answered_pct}}) | Not Answered: {{not_answered}} ({{not_answered_pct}}) | Failed/Wrong: {{failed_wrong}} ({{failed_wrong_pct}})',
+    '',
+    '{{/categories}}',
+    '📌 **OVERALL CALLING SUMMARY{{merged_tag}}**',
+    '- {{total_label}}: {{total_calls}}',
+    '- Call Answered: {{answered}} ({{answered_pct}})',
+    '- Call Not Answered: {{not_answered}} ({{not_answered_pct}})',
+    '- Failed / Wrong Number: {{failed_wrong}} ({{failed_wrong_pct}})',
+    '',
+    '📱 **CALL STATUS BREAKDOWN{{merged_tag}}**',
+    '{{status_line_emoji}}',
+    '',
+    '🎯 **ENROLLMENT INTEREST STATISTICS{{merged_tag}}** *(Based on {{answered}} answered calls)*',
+    '{{#if_outcomes}}',
+    '{{#outcomes}}',
+    '{{emoji}} {{label}}: {{count}} ({{pct}})',
+    '{{/outcomes}}',
+    '{{/if_outcomes}}',
+    '{{#if_no_outcomes}}',
+    '- No answered calls recorded.',
+    '{{/if_no_outcomes}}'
+  ].join('\n');
+
+  const AI_FORMAT_PROMPT = [
+    'I use the "SCMS Report Generator" Chrome extension to generate calling campaign reports.',
+    'It supports custom report templates using {{placeholder}} variables and {{#block}}...{{/block}} sections, and automatically merges stats when 1 or multiple call lists/campaigns are selected.',
+    '',
+    'Please create a NEW custom report template for me based on my preferred style/instructions (I will describe my style below, or ask me what style I want).',
+    '',
+    'STRICT TEMPLATE RULES:',
+    '1. Keep the exact {{placeholder}} and {{#block}}...{{/block}} names below — do not invent new placeholder names.',
+    '2. Keep {{#categories}}...{{/categories}} so multi-campaign / multi-list reports still list every selected campaign.',
+    '3. Return the final template inside a single plain-text/markdown code block so I can copy and paste it directly into the extension.',
+    '',
+    'AVAILABLE PLACEHOLDERS:',
+    '- Header & Meta:',
+    '  {{campaign}}        -> Campaign / batch header',
+    '  {{date}}            -> Formatted date (e.g. 16 December 2026)',
+    '  {{date_iso}}        -> ISO date (e.g. 2026-12-16)',
+    '  {{caller}}          -> Caller name',
+    '  {{merged_tag}}      -> " (MERGED)" when multiple lists are selected, otherwise empty',
+    '  {{merged_label}}    -> "MERGED" when multiple lists are selected, otherwise empty',
+    '  {{total_label}}     -> "Total Call Count Today" (if today) or "Total Call Count"',
+    '  {{category_count}}  -> Number of selected call lists',
+    '',
+    '- Overall / Merged Totals (across all selected lists):',
+    '  {{total_calls}}     -> Total dials',
+    '  {{answered}}, {{answered_pct}}',
+    '  {{not_answered}}, {{not_answered_pct}}',
+    '  {{failed_wrong}}, {{failed_wrong_pct}}',
+    '  {{no_answer}}, {{no_answer_pct}}',
+    '  {{busy}}, {{busy_pct}}',
+    '  {{switched_off}}, {{switched_off_pct}}',
+    '  {{status_line}}       -> Plain status line (no emojis): Answered: X | No Answer: Y | Busy: Z | Switched Off: W (+ Failed/Wrong if > 0)',
+    '  {{status_line_emoji}} -> Status line with emojis: ✅ Answered: X | 📵 No Answer: Y | 📵 Busy: Z | 📵 Switched Off: W (+ Failed/Wrong if > 0)',
+    '',
+    '- Direct Outcome Shortcuts (global totals, 0 / 0.00% if none):',
+    '  {{interested}}, {{interested_pct}}',
+    '  {{not_interested}}, {{not_interested_pct}}',
+    '  {{enrolled}}, {{enrolled_pct}}',
+    '  {{no_response}}, {{no_response_pct}}',
+    '  {{next_batch}}, {{next_batch_pct}}',
+    '  {{will_think}}, {{will_think_pct}}',
+    '',
+    '- Per-Campaign / Category Loop:',
+    '  {{#categories}} ... {{/categories}}',
+    '  Inside this loop you can use:',
+    '  {{index}} (1, 2...), {{badge}} (1️⃣, 2️⃣...), {{name}} (list name), {{batch}} (batch name),',
+    '  {{total_calls}}, {{answered}}, {{answered_pct}}, {{not_answered}}, {{not_answered_pct}},',
+    '  {{failed_wrong}}, {{failed_wrong_pct}}, {{no_answer}}, {{busy}}, {{switched_off}},',
+    '  plus nested {{#outcomes}}...{{/outcomes}} if you want outcomes per category.',
+    '',
+    '- Dynamic Outcomes Loop (sorted highest count first):',
+    '  {{#outcomes}} ... {{/outcomes}}',
+    '  Inside this loop you can use:',
+    '  {{emoji}}, {{label}}, {{key}}, {{count}}, {{pct}}, {{index}}, {{badge}}',
+    '',
+    '- Conditional Blocks:',
+    '  {{#if_merged}}...{{/if_merged}}             -> Only shown when 2+ lists are selected',
+    '  {{#if_single}}...{{/if_single}}             -> Only shown when 1 list is selected',
+    '  {{#if_failed_wrong}}...{{/if_failed_wrong}} -> Only shown when failed/wrong > 0',
+    '  {{#if_outcomes}}...{{/if_outcomes}}         -> Only shown when at least 1 answered outcome exists',
+    '  {{#if_no_outcomes}}...{{/if_no_outcomes}}   -> Only shown when 0 answered calls exist',
+    '',
+    'REFERENCE EXAMPLE (Current Default Template):',
+    '```text',
+    DEFAULT_REPORT_TEMPLATE,
+    '```',
+    '',
+    'MY DESIRED STYLE / CHANGES:',
+    '(Write your preferred format style here, e.g. concise Slack format, Bangla headers, table-like summary, etc.)'
+  ].join('\n');
+
+  function parseTemplateAst(template) {
+    const tagRegex =
+      /(?:^|(?<=\n))[ \t]*\{\{([#/])([a-zA-Z0-9_]+)\}\}[ \t]*(?:\r?\n|$)|\{\{([#/])([a-zA-Z0-9_]+)\}\}/g;
+    const root = { type: 'root', children: [] };
+    const stack = [root];
+    const unknownBlocks = new Set();
+    let lastIndex = 0;
+    let match;
+
+    while ((match = tagRegex.exec(template)) !== null) {
+      if (match.index > lastIndex) {
+        stack[stack.length - 1].children.push({
+          type: 'text',
+          value: template.slice(lastIndex, match.index)
+        });
+      }
+
+      const kind = match[1] || match[3];
+      const name = match[2] || match[4];
+
+      if (kind === '#') {
+        if (!KNOWN_TEMPLATE_BLOCKS.has(name)) {
+          unknownBlocks.add(name);
+        }
+        const blockNode = { type: 'block', name, children: [] };
+        stack[stack.length - 1].children.push(blockNode);
+        stack.push(blockNode);
+      } else {
+        const top = stack[stack.length - 1];
+        if (top.type !== 'block' || top.name !== name) {
+          return {
+            ast: null,
+            unknownBlocks: Array.from(unknownBlocks),
+            error:
+              top.type === 'block'
+                ? `Expected {{/${top.name}}} before {{/${name}}}.`
+                : `Unexpected closing tag {{/${name}}} with no matching {{#${name}}}.`
+          };
+        }
+        stack.pop();
+      }
+
+      lastIndex = tagRegex.lastIndex;
+    }
+
+    if (lastIndex < template.length) {
+      stack[stack.length - 1].children.push({
+        type: 'text',
+        value: template.slice(lastIndex)
+      });
+    }
+
+    if (stack.length > 1) {
+      const unclosed = stack[stack.length - 1];
+      return {
+        ast: null,
+        unknownBlocks: Array.from(unknownBlocks),
+        error: `Unclosed section {{#${unclosed.name}}} (missing {{/${unclosed.name}}}).`
+      };
+    }
+
+    return { ast: root, unknownBlocks: Array.from(unknownBlocks), error: null };
+  }
+
+  function validateCustomTemplate(template) {
+    const raw = typeof template === 'string' ? template : '';
+    if (!raw.trim()) {
+      return { valid: false, error: 'Template cannot be empty.', warning: null };
+    }
+
+    const { error, unknownBlocks } = parseTemplateAst(raw);
+    if (error) {
+      return { valid: false, error, warning: null };
+    }
+
+    const warning =
+      unknownBlocks.length > 0
+        ? `Unknown section tag(s): ${unknownBlocks.map((b) => `{{#${b}}}`).join(', ')}. They will render empty.`
+        : null;
+
+    return { valid: true, error: null, warning };
+  }
+
+  function buildOutcomeShortcuts(outcomesMap, totalAnswered) {
+    const keys = [
+      ['INTERESTED', 'interested'],
+      ['NOT_INTERESTED', 'not_interested'],
+      ['ENROLLED', 'enrolled'],
+      ['NO_RESPONSE', 'no_response'],
+      ['NEXT_BATCH', 'next_batch'],
+      ['WILL_THINK', 'will_think']
+    ];
+    const shortcuts = {};
+    for (const [key, prop] of keys) {
+      const count = outcomesMap?.get(key)?.count || 0;
+      shortcuts[prop] = count;
+      shortcuts[`${prop}_pct`] = pct(count, totalAnswered);
+    }
+    return shortcuts;
+  }
+
+  function sortOutcomesList(outcomesMap, totalAnswered) {
+    return Array.from((outcomesMap || new Map()).values())
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return a.label.localeCompare(b.label);
+      })
+      .map((item, idx) => ({
+        emoji: item.emoji,
+        label: item.label,
+        key: item.key,
+        count: item.count,
+        pct: pct(item.count, totalAnswered),
+        index: idx + 1,
+        badge: getNumberBadge(idx)
+      }));
+  }
+
+  function buildReportTemplateContext({ campaignTitle, dateKey, callerName, categories }) {
     const isToday = dateKey === getTodayDateKey();
     const isMerged = categories.length > 1;
     const mergedSuffix = isMerged ? ' (MERGED)' : '';
@@ -484,38 +718,6 @@
       }
     }
 
-    const lines = [];
-    lines.push('📊 **CALLING CAMPAIGN REPORT**');
-    lines.push('');
-    lines.push(`**Campaign:** ${campaignTitle || 'Calling Campaign'}`);
-    lines.push(`**Date:** ${formatDisplayDate(dateKey)}`);
-    lines.push(`**Caller:** ${callerName || 'Caller'}`);
-    lines.push('');
-    lines.push('━━━━━━━━━━━━━━━━━━');
-    lines.push('');
-    lines.push('📞 **CALLING STATISTICS (BY CATEGORY)**');
-    lines.push('');
-
-    categories.forEach((cat, idx) => {
-      lines.push(`${getNumberBadge(idx)} **${cat.name}**`);
-      lines.push(
-        `- Total Calls: ${cat.totalCalls} | Answered: ${cat.answered} (${pct(cat.answered, cat.totalCalls)}) | Not Answered: ${cat.notAnswered} (${pct(cat.notAnswered, cat.totalCalls)}) | Failed/Wrong: ${cat.failedWrong} (${pct(cat.failedWrong, cat.totalCalls)})`
-      );
-      lines.push('');
-    });
-
-    lines.push(`📌 **OVERALL CALLING SUMMARY${mergedSuffix}**`);
-    lines.push(`- ${isToday ? 'Total Call Count Today' : 'Total Call Count'}: ${merged.totalCalls}`);
-    lines.push(`- Call Answered: ${merged.answered} (${pct(merged.answered, merged.totalCalls)})`);
-    lines.push(
-      `- Call Not Answered: ${merged.notAnswered} (${pct(merged.notAnswered, merged.totalCalls)})`
-    );
-    lines.push(
-      `- Failed / Wrong Number: ${merged.failedWrong} (${pct(merged.failedWrong, merged.totalCalls)})`
-    );
-    lines.push('');
-
-    lines.push(`📱 **CALL STATUS BREAKDOWN${mergedSuffix}**`);
     const statusParts = [
       `✅ Answered: ${merged.answered}`,
       `📵 No Answer: ${merged.noAnswer}`,
@@ -525,27 +727,216 @@
     if (merged.failedWrong > 0) {
       statusParts.push(`❌ Failed/Wrong: ${merged.failedWrong}`);
     }
-    lines.push(statusParts.join(' | '));
-    lines.push('');
 
-    lines.push(
-      `🎯 **ENROLLMENT INTEREST STATISTICS${mergedSuffix}** *(Based on ${merged.answered} answered calls)*`
-    );
-
-    const sortedOutcomes = Array.from(merged.outcomes.values()).sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count;
-      return a.label.localeCompare(b.label);
-    });
-
-    if (sortedOutcomes.length === 0) {
-      lines.push('- No answered calls recorded.');
-    } else {
-      for (const item of sortedOutcomes) {
-        lines.push(`${item.emoji} ${item.label}: ${item.count} (${pct(item.count, merged.answered)})`);
-      }
+    const plainStatusParts = [
+      `Answered: ${merged.answered}`,
+      `No Answer: ${merged.noAnswer}`,
+      `Busy: ${merged.busy}`,
+      `Switched Off: ${merged.switchedOff}`
+    ];
+    if (merged.failedWrong > 0) {
+      plainStatusParts.push(`Failed/Wrong: ${merged.failedWrong}`);
     }
 
-    return lines.join('\n');
+    const categoryContexts = categories.map((cat, idx) => ({
+      index: idx + 1,
+      badge: getNumberBadge(idx),
+      name: cat.name,
+      batch: cat.batchName || '',
+      total_calls: cat.totalCalls,
+      answered: cat.answered,
+      answered_pct: pct(cat.answered, cat.totalCalls),
+      not_answered: cat.notAnswered,
+      not_answered_pct: pct(cat.notAnswered, cat.totalCalls),
+      failed_wrong: cat.failedWrong,
+      failed_wrong_pct: pct(cat.failedWrong, cat.totalCalls),
+      no_answer: cat.noAnswer,
+      no_answer_pct: pct(cat.noAnswer, cat.totalCalls),
+      busy: cat.busy,
+      busy_pct: pct(cat.busy, cat.totalCalls),
+      switched_off: cat.switchedOff,
+      switched_off_pct: pct(cat.switchedOff, cat.totalCalls),
+      ...buildOutcomeShortcuts(cat.outcomes, cat.answered),
+      _outcomes: sortOutcomesList(cat.outcomes, cat.answered),
+      _failed_wrong_count: cat.failedWrong
+    }));
+
+    return {
+      campaign: campaignTitle || 'Calling Campaign',
+      date: formatDisplayDate(dateKey),
+      date_iso: dateKey || '',
+      caller: callerName || 'Caller',
+      merged_tag: mergedSuffix,
+      merged_label: isMerged ? 'MERGED' : '',
+      total_label: isToday ? 'Total Call Count Today' : 'Total Call Count',
+      category_count: categories.length,
+      total_calls: merged.totalCalls,
+      answered: merged.answered,
+      answered_pct: pct(merged.answered, merged.totalCalls),
+      not_answered: merged.notAnswered,
+      not_answered_pct: pct(merged.notAnswered, merged.totalCalls),
+      failed_wrong: merged.failedWrong,
+      failed_wrong_pct: pct(merged.failedWrong, merged.totalCalls),
+      no_answer: merged.noAnswer,
+      no_answer_pct: pct(merged.noAnswer, merged.totalCalls),
+      busy: merged.busy,
+      busy_pct: pct(merged.busy, merged.totalCalls),
+      switched_off: merged.switchedOff,
+      switched_off_pct: pct(merged.switchedOff, merged.totalCalls),
+      status_line: plainStatusParts.join(' | '),
+      status_line_plain: plainStatusParts.join(' | '),
+      status_line_emoji: statusParts.join(' | '),
+      ...buildOutcomeShortcuts(merged.outcomes, merged.answered),
+      _is_merged: isMerged,
+      _failed_wrong_count: merged.failedWrong,
+      _categories: categoryContexts,
+      _outcomes: sortOutcomesList(merged.outcomes, merged.answered)
+    };
+  }
+
+  function renderAstNodes(nodes, ctx) {
+    let out = '';
+    for (const node of nodes) {
+      if (node.type === 'text') {
+        out += node.value.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (full, key) => {
+          if (key.startsWith('_')) return full;
+          return Object.prototype.hasOwnProperty.call(ctx, key) ? String(ctx[key]) : full;
+        });
+        continue;
+      }
+
+      if (node.type === 'block') {
+        if (node.name === 'categories') {
+          for (const catCtx of ctx._categories || []) {
+            out += renderAstNodes(node.children, { ...ctx, ...catCtx });
+          }
+        } else if (node.name === 'outcomes') {
+          for (const outcomeCtx of ctx._outcomes || []) {
+            out += renderAstNodes(node.children, { ...ctx, ...outcomeCtx });
+          }
+        } else if (node.name === 'if_merged') {
+          if (ctx._is_merged) out += renderAstNodes(node.children, ctx);
+        } else if (node.name === 'if_single') {
+          if (!ctx._is_merged) out += renderAstNodes(node.children, ctx);
+        } else if (node.name === 'if_failed_wrong') {
+          if ((ctx._failed_wrong_count || 0) > 0) out += renderAstNodes(node.children, ctx);
+        } else if (node.name === 'if_outcomes') {
+          if ((ctx._outcomes || []).length > 0) out += renderAstNodes(node.children, ctx);
+        } else if (node.name === 'if_no_outcomes') {
+          if ((ctx._outcomes || []).length === 0) out += renderAstNodes(node.children, ctx);
+        }
+      }
+    }
+    return out;
+  }
+
+  function renderReportWithTemplate(template, payload) {
+    const { ast, error } = parseTemplateAst(template);
+    if (error || !ast) {
+      throw new Error(error || 'Invalid custom template.');
+    }
+    const ctx = buildReportTemplateContext(payload);
+    return renderAstNodes(ast.children, ctx).replace(/\n+$/, '');
+  }
+
+  function generateReportText({ campaignTitle, dateKey, callerName, categories, customTemplate }) {
+    const templateToUse =
+      typeof customTemplate === 'string' && customTemplate.trim()
+        ? customTemplate
+        : DEFAULT_REPORT_TEMPLATE;
+    return renderReportWithTemplate(templateToUse, {
+      campaignTitle,
+      dateKey,
+      callerName,
+      categories
+    });
+  }
+
+  function createSampleReportPayload() {
+    const cat1Outcomes = new Map([
+      ['INTERESTED', { key: 'INTERESTED', label: 'Interested', emoji: '🟢', count: 12 }],
+      ['ENROLLED', { key: 'ENROLLED', label: 'Enrolled', emoji: '✅', count: 4 }],
+      ['NO_RESPONSE', { key: 'NO_RESPONSE', label: 'No Response on Enrollment', emoji: '⚪', count: 3 }]
+    ]);
+    const cat2Outcomes = new Map([
+      ['INTERESTED', { key: 'INTERESTED', label: 'Interested', emoji: '🟢', count: 24 }],
+      ['NOT_INTERESTED', { key: 'NOT_INTERESTED', label: 'Not Interested', emoji: '🔴', count: 13 }],
+      ['ENROLLED', { key: 'ENROLLED', label: 'Enrolled', emoji: '✅', count: 6 }],
+      ['NO_RESPONSE', { key: 'NO_RESPONSE', label: 'No Response on Enrollment', emoji: '⚪', count: 7 }],
+      ['NEXT_BATCH', { key: 'NEXT_BATCH', label: 'Next Batch', emoji: '⏭️', count: 6 }],
+      ['WILL_THINK', { key: 'WILL_THINK', label: 'Will Think', emoji: '🟡', count: 2 }]
+    ]);
+    return {
+      campaignTitle: '`fde-batch1` & L1: B15',
+      dateKey: getTodayDateKey(),
+      callerName: 'Sample Caller',
+      categories: [
+        {
+          name: 'Registered But Non Enrolled Data 9-12',
+          batchName: 'fde-batch1',
+          totalCalls: 32,
+          answered: 19,
+          notAnswered: 13,
+          failedWrong: 0,
+          noAnswer: 7,
+          busy: 4,
+          switchedOff: 2,
+          outcomes: cat1Outcomes
+        },
+        {
+          name: 'Checkout Page Visited But Not Enrolled',
+          batchName: 'L1: B15',
+          totalCalls: 85,
+          answered: 58,
+          notAnswered: 27,
+          failedWrong: 0,
+          noAnswer: 13,
+          busy: 8,
+          switchedOff: 6,
+          outcomes: cat2Outcomes
+        }
+      ]
+    };
+  }
+
+  function loadFormatSettings() {
+    return new Promise((resolve) => {
+      try {
+        if (!chrome?.storage?.local) {
+          resolve({ customReportFormat: '', useCustomReportFormat: false });
+          return;
+        }
+        chrome.storage.local.get(
+          { customReportFormat: '', useCustomReportFormat: false },
+          (res) => {
+            if (chrome.runtime?.lastError) {
+              resolve({ customReportFormat: '', useCustomReportFormat: false });
+              return;
+            }
+            resolve({
+              customReportFormat: typeof res.customReportFormat === 'string' ? res.customReportFormat : '',
+              useCustomReportFormat: res.useCustomReportFormat === true
+            });
+          }
+        );
+      } catch (_) {
+        resolve({ customReportFormat: '', useCustomReportFormat: false });
+      }
+    });
+  }
+
+  function saveFormatSettings(settings) {
+    return new Promise((resolve) => {
+      try {
+        if (!chrome?.storage?.local) {
+          resolve();
+          return;
+        }
+        chrome.storage.local.set(settings, () => resolve());
+      } catch (_) {
+        resolve();
+      }
+    });
   }
 
   async function copyText(text) {
@@ -620,12 +1011,17 @@
         <div class="scms-report-header">
           <div>
             <h2 id="scms-report-title">📊 Calling Campaign Report</h2>
-            <p class="scms-report-subtitle">Select the call lists you worked on, then generate &amp; copy your formatted report.</p>
+            <p class="scms-report-subtitle" id="scmsHeaderSubtitle">Select the call lists you worked on, then generate &amp; copy your formatted report.</p>
           </div>
-          <button type="button" class="scms-report-close" id="scmsReportClose" aria-label="Close">&times;</button>
+          <div class="scms-header-actions">
+            <button type="button" class="scms-btn-secondary scms-format-toggle-btn" id="scmsOpenFormatBtn" title="Customize or upload your own report format">
+              ⚙️ Format: Default
+            </button>
+            <button type="button" class="scms-report-close" id="scmsReportClose" aria-label="Close">&times;</button>
+          </div>
         </div>
 
-        <div class="scms-report-body">
+        <div class="scms-report-body" id="scmsReportView">
           <div class="scms-report-grid">
             <label class="scms-field">
               <span>Report Date</span>
@@ -666,11 +1062,76 @@
           </div>
         </div>
 
-        <div class="scms-report-footer">
+        <div class="scms-report-body scms-format-view" id="scmsFormatView" hidden>
+          <div class="scms-format-topbar">
+            <span class="scms-format-mode-pill" id="scmsFormatModePill">Active: Default Format</span>
+            <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsBackToReportBtn">
+              &larr; Back to Report
+            </button>
+          </div>
+
+          <div class="scms-step-card">
+            <div class="scms-step-title">Step 1 &mdash; Copy Instructions for ChatGPT / Gemini</div>
+            <p class="scms-step-desc">
+              Copy this prompt and paste it into ChatGPT or Gemini along with how you want your report to look. It contains every required field and loop so single &amp; merged multi-campaign reports keep working.
+            </p>
+            <div class="scms-step-actions">
+              <button type="button" class="scms-btn-primary scms-btn-sm" id="scmsCopyPromptBtn">
+                📋 Copy AI Prompt
+              </button>
+              <span class="scms-copy-badge" id="scmsPromptCopyBadge"></span>
+            </div>
+          </div>
+
+          <div class="scms-step-card">
+            <div class="scms-step-header">
+              <span class="scms-step-title">Step 2 &mdash; Paste or Upload Your Format Template</span>
+              <div class="scms-format-toolbar">
+                <input type="file" id="scmsFormatFileInput" accept=".txt,.md,.template,.tmpl,text/plain,text/markdown" hidden />
+                <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsUploadFormatBtn">
+                  Upload .txt / .md
+                </button>
+                <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsLoadDefaultBtn">
+                  Load Default
+                </button>
+                <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsTestFormatBtn">
+                  Test Preview
+                </button>
+              </div>
+            </div>
+            <textarea
+              id="scmsCustomFormatInput"
+              class="scms-template-textarea"
+              rows="10"
+              placeholder="Paste the template generated by ChatGPT / Gemini here (or upload a .txt / .md file)..."
+            ></textarea>
+            <div class="scms-validation-msg" id="scmsFormatValidation">
+              Paste a template with {{placeholders}} or click "Load Default" to customize from the built-in format.
+            </div>
+          </div>
+
+          <div class="scms-preview-wrap scms-sample-preview" id="scmsSamplePreviewWrap" hidden>
+            <div class="scms-preview-header">
+              <span>Sample Multi-Campaign Preview</span>
+              <span class="scms-copy-badge is-ok">2 lists merged</span>
+            </div>
+            <textarea id="scmsSamplePreview" rows="9" readonly></textarea>
+          </div>
+        </div>
+
+        <div class="scms-report-footer" id="scmsReportFooter">
           <div class="scms-status-text" id="scmsStatusText">Select 1 or more call lists.</div>
           <div class="scms-footer-actions">
             <button type="button" class="scms-btn-secondary" id="scmsCopyAgainBtn" hidden>Copy Again</button>
             <button type="button" class="scms-btn-primary" id="scmsGenerateBtn">Generate &amp; Copy Report</button>
+          </div>
+        </div>
+
+        <div class="scms-report-footer scms-format-footer" id="scmsFormatFooter" hidden>
+          <div class="scms-status-text" id="scmsFormatStatusText">Saved custom formats apply to all future reports.</div>
+          <div class="scms-footer-actions">
+            <button type="button" class="scms-btn-secondary" id="scmsUseDefaultBtn">Use Default Format</button>
+            <button type="button" class="scms-btn-primary" id="scmsSaveFormatBtn">Save &amp; Use Custom Format</button>
           </div>
         </div>
       </div>
@@ -679,6 +1140,29 @@
     document.body.appendChild(backdrop);
 
     const closeBtn = backdrop.querySelector('#scmsReportClose');
+    const headerTitle = backdrop.querySelector('#scms-report-title');
+    const headerSubtitle = backdrop.querySelector('#scmsHeaderSubtitle');
+    const openFormatBtn = backdrop.querySelector('#scmsOpenFormatBtn');
+    const reportView = backdrop.querySelector('#scmsReportView');
+    const reportFooter = backdrop.querySelector('#scmsReportFooter');
+    const formatView = backdrop.querySelector('#scmsFormatView');
+    const formatFooter = backdrop.querySelector('#scmsFormatFooter');
+    const formatModePill = backdrop.querySelector('#scmsFormatModePill');
+    const backToReportBtn = backdrop.querySelector('#scmsBackToReportBtn');
+    const copyPromptBtn = backdrop.querySelector('#scmsCopyPromptBtn');
+    const promptCopyBadge = backdrop.querySelector('#scmsPromptCopyBadge');
+    const uploadFormatBtn = backdrop.querySelector('#scmsUploadFormatBtn');
+    const formatFileInput = backdrop.querySelector('#scmsFormatFileInput');
+    const loadDefaultBtn = backdrop.querySelector('#scmsLoadDefaultBtn');
+    const testFormatBtn = backdrop.querySelector('#scmsTestFormatBtn');
+    const customFormatInput = backdrop.querySelector('#scmsCustomFormatInput');
+    const formatValidation = backdrop.querySelector('#scmsFormatValidation');
+    const samplePreviewWrap = backdrop.querySelector('#scmsSamplePreviewWrap');
+    const samplePreviewTextarea = backdrop.querySelector('#scmsSamplePreview');
+    const formatStatusText = backdrop.querySelector('#scmsFormatStatusText');
+    const useDefaultBtn = backdrop.querySelector('#scmsUseDefaultBtn');
+    const saveFormatBtn = backdrop.querySelector('#scmsSaveFormatBtn');
+
     const dateInput = backdrop.querySelector('#scmsReportDate');
     const callerInput = backdrop.querySelector('#scmsReportCaller');
     const campaignInput = backdrop.querySelector('#scmsReportCampaign');
@@ -698,6 +1182,176 @@
     const selectedIds = new Set();
     const detectedCounts = new Map(); // listId -> count on selected date
     let campaignManuallyEdited = false;
+    let formatState = { customReportFormat: '', useCustomReportFormat: false };
+    let isFormatViewOpen = false;
+    let lastReportPayload = null;
+
+    function stripOuterCodeFence(raw) {
+      const trimmed = (raw || '').trim();
+      const fenceMatch = trimmed.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
+      return fenceMatch ? fenceMatch[1] : raw;
+    }
+
+    function refreshFormatIndicators() {
+      const isCustom =
+        formatState.useCustomReportFormat && Boolean(formatState.customReportFormat.trim());
+      openFormatBtn.textContent = isCustom ? '⚙️ Format: Custom' : '⚙️ Format: Default';
+      openFormatBtn.classList.toggle('is-custom-active', isCustom);
+      formatModePill.textContent = isCustom ? 'Active: Custom Format' : 'Active: Default Format';
+      formatModePill.classList.toggle('is-custom', isCustom);
+    }
+
+    function setFormatViewOpen(open) {
+      isFormatViewOpen = open;
+      reportView.hidden = open;
+      reportFooter.hidden = open;
+      formatView.hidden = !open;
+      formatFooter.hidden = !open;
+      openFormatBtn.hidden = open;
+
+      if (open) {
+        headerTitle.textContent = '⚙️ Custom Report Format';
+        headerSubtitle.textContent =
+          'Copy the AI prompt for ChatGPT/Gemini, then paste or upload your custom template.';
+        if (!customFormatInput.value && formatState.customReportFormat) {
+          customFormatInput.value = formatState.customReportFormat;
+        }
+        refreshTemplateValidation();
+      } else {
+        headerTitle.textContent = '📊 Calling Campaign Report';
+        headerSubtitle.textContent =
+          'Select the call lists you worked on, then generate & copy your formatted report.';
+      }
+    }
+
+    function refreshTemplateValidation() {
+      const cleaned = stripOuterCodeFence(customFormatInput.value);
+      if (!cleaned.trim()) {
+        formatValidation.textContent =
+          'Paste a template with {{placeholders}} or click "Load Default" to customize from the built-in format.';
+        formatValidation.className = 'scms-validation-msg';
+        return { valid: false };
+      }
+
+      const check = validateCustomTemplate(cleaned);
+      if (!check.valid) {
+        formatValidation.textContent = `❌ ${check.error}`;
+        formatValidation.className = 'scms-validation-msg is-err';
+      } else if (check.warning) {
+        formatValidation.textContent = `⚠️ ${check.warning}`;
+        formatValidation.className = 'scms-validation-msg is-warn';
+      } else {
+        formatValidation.textContent = '✅ Template syntax looks good.';
+        formatValidation.className = 'scms-validation-msg is-ok';
+      }
+      return check;
+    }
+
+    function rerenderLastReportIfPresent() {
+      if (!lastReportPayload || previewWrap.hidden) return;
+      try {
+        const activeTemplate =
+          formatState.useCustomReportFormat && formatState.customReportFormat.trim()
+            ? formatState.customReportFormat
+            : null;
+        previewTextarea.value = generateReportText({
+          ...lastReportPayload,
+          customTemplate: activeTemplate
+        });
+      } catch (err) {
+        statusText.textContent = `Format error: ${err.message}`;
+      }
+    }
+
+    openFormatBtn.addEventListener('click', () => setFormatViewOpen(true));
+    backToReportBtn.addEventListener('click', () => setFormatViewOpen(false));
+
+    copyPromptBtn.addEventListener('click', async () => {
+      const ok = await copyText(AI_FORMAT_PROMPT);
+      promptCopyBadge.textContent = ok
+        ? '✅ Prompt copied! Paste into ChatGPT / Gemini.'
+        : '⚠️ Copy failed';
+      promptCopyBadge.className = 'scms-copy-badge ' + (ok ? 'is-ok' : 'is-err');
+    });
+
+    uploadFormatBtn.addEventListener('click', () => {
+      formatFileInput.value = '';
+      formatFileInput.click();
+    });
+
+    formatFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        customFormatInput.value = stripOuterCodeFence(text);
+        const check = refreshTemplateValidation();
+        formatStatusText.textContent = check.valid
+          ? `Loaded "${file.name}". Click "Save & Use Custom Format" to apply.`
+          : `Loaded "${file.name}", please fix the template error above.`;
+      } catch (err) {
+        formatStatusText.textContent = `Could not read file: ${err.message}`;
+      }
+    });
+
+    loadDefaultBtn.addEventListener('click', () => {
+      customFormatInput.value = DEFAULT_REPORT_TEMPLATE;
+      refreshTemplateValidation();
+      formatStatusText.textContent = 'Default template loaded for editing.';
+    });
+
+    customFormatInput.addEventListener('input', () => {
+      refreshTemplateValidation();
+    });
+
+    testFormatBtn.addEventListener('click', () => {
+      const cleaned = stripOuterCodeFence(customFormatInput.value);
+      if (cleaned !== customFormatInput.value) {
+        customFormatInput.value = cleaned;
+      }
+      const check = refreshTemplateValidation();
+      if (!check.valid) {
+        samplePreviewWrap.hidden = true;
+        return;
+      }
+      try {
+        const payload = lastReportPayload || createSampleReportPayload();
+        samplePreviewTextarea.value = renderReportWithTemplate(cleaned, payload);
+        samplePreviewWrap.hidden = false;
+      } catch (err) {
+        formatValidation.textContent = `❌ ${err.message}`;
+        formatValidation.className = 'scms-validation-msg is-err';
+      }
+    });
+
+    useDefaultBtn.addEventListener('click', async () => {
+      formatState = { ...formatState, useCustomReportFormat: false };
+      await saveFormatSettings({ useCustomReportFormat: false });
+      refreshFormatIndicators();
+      rerenderLastReportIfPresent();
+      setFormatViewOpen(false);
+      statusText.textContent = 'Switched back to Default report format.';
+    });
+
+    saveFormatBtn.addEventListener('click', async () => {
+      const cleaned = stripOuterCodeFence(customFormatInput.value);
+      customFormatInput.value = cleaned;
+      const check = refreshTemplateValidation();
+      if (!check.valid) {
+        formatStatusText.textContent = 'Fix the template error before saving.';
+        return;
+      }
+
+      formatState = {
+        customReportFormat: cleaned,
+        useCustomReportFormat: true
+      };
+      await saveFormatSettings(formatState);
+      refreshFormatIndicators();
+      rerenderLastReportIfPresent();
+      setFormatViewOpen(false);
+      statusText.textContent = 'Custom report format saved and activated!';
+    });
 
     const onEsc = (e) => {
       if (e.key === 'Escape') {
@@ -900,11 +1554,21 @@
 
         renderLists();
 
-        const report = generateReportText({
+        lastReportPayload = {
           campaignTitle: campaignInput.value.trim() || buildDefaultCampaignTitle(chosenLists),
           dateKey: dateInput.value,
           callerName: callerInput.value.trim() || currentUser.name,
           categories: detailResults
+        };
+
+        const activeTemplate =
+          formatState.useCustomReportFormat && formatState.customReportFormat.trim()
+            ? formatState.customReportFormat
+            : null;
+
+        const report = generateReportText({
+          ...lastReportPayload,
+          customTemplate: activeTemplate
         });
 
         previewTextarea.value = report;
@@ -946,6 +1610,14 @@
     });
 
     // Load initial data
+    loadFormatSettings().then((loadedFormat) => {
+      formatState = loadedFormat;
+      if (loadedFormat.customReportFormat) {
+        customFormatInput.value = loadedFormat.customReportFormat;
+      }
+      refreshFormatIndicators();
+    });
+
     try {
       const [{ lists, callers }, user] = await Promise.all([
         fetchCallLists(true),

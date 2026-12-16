@@ -1,11 +1,9 @@
 const enabledToggle = document.getElementById('enabledToggle');
-const copyCountEl = document.getElementById('copyCount');
 const statusHintEl = document.getElementById('statusHint');
 const openReportBtn = document.getElementById('openReportBtn');
 
-function renderState(enabled, copyCount) {
+function renderState(enabled) {
   enabledToggle.checked = enabled;
-  copyCountEl.textContent = String(copyCount || 0);
 
   if (enabled) {
     statusHintEl.textContent =
@@ -13,19 +11,19 @@ function renderState(enabled, copyCount) {
     statusHintEl.classList.remove('is-paused');
   } else {
     statusHintEl.textContent =
-      'Paused. Toggle on to show copy buttons on SCMS.';
+      'Copy buttons are off (Report Generator always stays active).';
     statusHintEl.classList.add('is-paused');
   }
 }
 
-chrome.storage.local.get({ enabled: true, copyCount: 0 }, (res) => {
-  renderState(res.enabled !== false, res.copyCount || 0);
+chrome.storage.local.get({ enabled: false }, (res) => {
+  renderState(res.enabled === true);
 });
 
 enabledToggle.addEventListener('change', () => {
   const enabled = enabledToggle.checked;
   chrome.storage.local.set({ enabled });
-  renderState(enabled, Number(copyCountEl.textContent) || 0);
+  renderState(enabled);
 });
 
 openReportBtn.addEventListener('click', () => {
@@ -60,8 +58,6 @@ openReportBtn.addEventListener('click', () => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'local') return;
-  chrome.storage.local.get({ enabled: true, copyCount: 0 }, (res) => {
-    renderState(res.enabled !== false, res.copyCount || 0);
-  });
+  if (areaName !== 'local' || !changes.enabled) return;
+  renderState(changes.enabled.newValue === true);
 });
