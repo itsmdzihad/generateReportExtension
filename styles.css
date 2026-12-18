@@ -51,11 +51,39 @@
 
 /* ---- Calling Campaign Report FAB & Modal ---- */
 
-.scms-report-fab {
+/* ---- Floating Dock (Target HUD + Report FAB) ---- */
+
+.scms-floating-dock {
   position: fixed !important;
   right: 84px !important;
   bottom: 22px !important;
   z-index: 9990 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+  pointer-events: none !important;
+}
+
+.scms-floating-dock.scms-dock-sheets {
+  right: 58px !important;
+  bottom: 46px !important;
+}
+
+.scms-floating-dock.is-dragging {
+  user-select: none !important;
+}
+
+.scms-floating-dock.is-dragging * {
+  transition: none !important;
+}
+
+.scms-floating-dock > * {
+  pointer-events: auto !important;
+}
+
+.scms-report-fab {
+  position: static !important;
   display: inline-flex !important;
   align-items: center !important;
   gap: 7px !important;
@@ -69,8 +97,12 @@
   font-weight: 600 !important;
   line-height: 1 !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42) !important;
-  cursor: pointer !important;
+  cursor: grab !important;
   transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease !important;
+}
+
+.scms-floating-dock.is-dragging .scms-report-fab {
+  cursor: grabbing !important;
 }
 
 .scms-report-fab:hover {
@@ -528,5 +560,306 @@
 
 .scms-validation-msg.is-warn {
   color: #fbbf24 !important;
+}
+
+/* ---- Google Sheets Specific Styles ---- */
+
+.scms-fab-sheets {
+  right: auto !important;
+  bottom: auto !important;
+}
+
+.scms-inline-input-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+.scms-inline-input-row input {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+.scms-sheets-toast {
+  position: fixed !important;
+  right: 58px !important;
+  bottom: 94px !important;
+  z-index: 99998 !important;
+  background: #14141b !important;
+  color: #4ade80 !important;
+  border: 1px solid rgba(34, 197, 94, 0.55) !important;
+  border-radius: 8px !important;
+  padding: 7px 12px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5) !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  transform: translateY(6px) !important;
+  transition: opacity 0.16s ease, transform 0.16s ease !important;
+  white-space: nowrap !important;
+  max-width: min(380px, 88vw) !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.scms-floating-dock > .scms-sheets-toast {
+  position: absolute !important;
+  right: 0 !important;
+  bottom: calc(100% + 8px) !important;
+  left: auto !important;
+  top: auto !important;
+  width: max-content !important;
+  pointer-events: none !important;
+}
+
+.scms-floating-dock > .scms-sheets-toast.is-below {
+  bottom: auto !important;
+  top: calc(100% + 8px) !important;
+}
+
+.scms-floating-dock > .scms-sheets-toast.is-left {
+  right: auto !important;
+  left: 0 !important;
+}
+
+.scms-sheets-toast.is-visible {
+  opacity: 1 !important;
+  transform: translateY(0) !important;
+}
+
+.scms-sheets-toast.is-error {
+  color: #fbbf24 !important;
+  border-color: rgba(251, 191, 36, 0.55) !important;
+}
+
+/* ---- Daily Target HUD & Modal Card ---- */
+
+.scms-target-hud {
+  position: static !important;
+  width: 244px !important;
+  background: rgba(20, 20, 27, 0.96) !important;
+  color: #f4f4f5 !important;
+  border: 1px solid rgba(139, 92, 246, 0.45) !important;
+  border-radius: 12px !important;
+  padding: 9px 11px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48) !important;
+  backdrop-filter: blur(6px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 7px !important;
+}
+
+.scms-target-hud.scms-hud-sheets {
+  right: auto !important;
+  bottom: auto !important;
+}
+
+.scms-target-hud.is-collapsed {
+  width: auto !important;
+  padding: 6px 10px !important;
+}
+
+.scms-hud-header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  cursor: grab !important;
+}
+
+.scms-floating-dock.is-dragging .scms-hud-header {
+  cursor: grabbing !important;
+}
+
+.scms-hud-title {
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  color: #ddd6fe !important;
+  letter-spacing: 0.02em !important;
+  white-space: nowrap !important;
+}
+
+.scms-hud-actions {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+}
+
+.scms-hud-icon-btn {
+  background: rgba(255, 255, 255, 0.07) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: #d4d4d8 !important;
+  border-radius: 5px !important;
+  width: 20px !important;
+  height: 20px !important;
+  padding: 0 !important;
+  font-size: 11px !important;
+  line-height: 1 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+}
+
+.scms-hud-icon-btn:hover {
+  background: rgba(124, 58, 237, 0.3) !important;
+  color: #ffffff !important;
+}
+
+.scms-hud-icon-btn.is-spinning {
+  opacity: 0.65 !important;
+}
+
+.scms-hud-rows {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+}
+
+.scms-target-hud.is-collapsed .scms-hud-rows {
+  display: none !important;
+}
+
+.scms-hud-metric {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+}
+
+.scms-hud-metric-top {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  font-size: 11px !important;
+}
+
+.scms-hud-metric-label {
+  color: #e4e4e7 !important;
+  font-weight: 600 !important;
+}
+
+.scms-hud-metric-rem {
+  color: #c4b5fd !important;
+  font-weight: 600 !important;
+  font-size: 11px !important;
+}
+
+.scms-hud-metric-rem.is-done {
+  color: #4ade80 !important;
+}
+
+.scms-progress-track {
+  width: 100% !important;
+  height: 5px !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.09) !important;
+  overflow: hidden !important;
+}
+
+.scms-progress-fill {
+  height: 100% !important;
+  width: 0% !important;
+  border-radius: 999px !important;
+  background: linear-gradient(90deg, #7c3aed, #a78bfa) !important;
+  transition: width 0.25s ease !important;
+}
+
+.scms-progress-fill.is-receive {
+  background: linear-gradient(90deg, #16a34a, #4ade80) !important;
+}
+
+.scms-progress-fill.is-done {
+  background: linear-gradient(90deg, #22c55e, #86efac) !important;
+}
+
+/* Modal Target Card */
+
+.scms-target-card {
+  background: #181820 !important;
+  border: 1px solid rgba(139, 92, 246, 0.28) !important;
+  border-radius: 10px !important;
+  padding: 10px 12px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 9px !important;
+}
+
+.scms-target-card-top {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+}
+
+.scms-target-card-title {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: #ddd6fe !important;
+}
+
+.scms-target-meters {
+  display: grid !important;
+  grid-template-columns: 1fr 1fr !important;
+  gap: 10px !important;
+}
+
+.scms-target-meter-box {
+  background: #121218 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 8px !important;
+  padding: 7px 9px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 5px !important;
+}
+
+/* Google Sheets Floating Send Outline Pill */
+
+.scms-outline-pill {
+  position: fixed !important;
+  z-index: 2147483645 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 6px 12px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(167, 139, 250, 0.65) !important;
+  background: linear-gradient(135deg, #5b21b6 0%, #4c1d95 100%) !important;
+  color: #ffffff !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08) !important;
+  opacity: 0 !important;
+  transform: translate(-50%, calc(-100% + 4px)) !important;
+  pointer-events: none !important;
+  transition: opacity 0.14s ease, transform 0.14s ease, filter 0.14s ease !important;
+  white-space: nowrap !important;
+}
+
+.scms-outline-pill[hidden] {
+  display: none !important;
+}
+
+.scms-outline-pill.is-visible {
+  opacity: 1 !important;
+  transform: translate(-50%, -100%) !important;
+  pointer-events: auto !important;
+}
+
+.scms-outline-pill.is-visible:hover:not(:disabled) {
+  filter: brightness(1.14) !important;
+}
+
+.scms-outline-pill.is-visible:disabled {
+  opacity: 0.78 !important;
+  cursor: wait !important;
 }
 

@@ -13,7 +13,7 @@
           <div class="badge" aria-hidden="true">01</div>
           <div>
             <h1>SCMS Report Generator</h1>
-            <p class="subtitle">scms.programming-hero.org</p>
+            <p class="subtitle">SCMS &amp; Google Sheets</p>
           </div>
         </div>
       </header>
@@ -21,15 +21,135 @@
       <section class="info-box">
         <div class="row">
           <div>
-            <div class="toggle-title">Phone Copy Buttons (+88/88 &rarr; 01...)</div>
+            <div class="toggle-title">SCMS Copy Buttons (+88/88 &rarr; 01...)</div>
             <p class="toggle-desc">
-              Turn on only when you want quick Copy buttons beside numbers.
+              Turn on only when you want quick Copy buttons beside numbers on SCMS.
             </p>
           </div>
           <label class="switch" title="Show or hide phone copy buttons on SCMS">
             <input type="checkbox" id="enabledToggle" />
             <span class="slider"></span>
           </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row">
+          <div>
+            <div class="toggle-title">Sheets Mobile Click-Copy</div>
+            <p class="toggle-desc">
+              Single-click a Mobile cell in Google Sheets to copy as 01...
+            </p>
+          </div>
+          <label class="switch" title="Auto-copy phone number on Mobile cell click in Google Sheets">
+            <input type="checkbox" id="sheetsCopyToggle" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row">
+          <div>
+            <div class="toggle-title">Chrome Debugger Auto-Write</div>
+            <p class="toggle-desc">
+              Keep OFF for zero debug banner (uses Apps Script instead).
+            </p>
+          </div>
+          <label class="switch" title="Allow Chrome debugger auto-write when Apps Script URL is not set">
+            <input type="checkbox" id="sheetsDebuggerToggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row">
+          <div>
+            <div class="toggle-title">Auto-Fill Calling Date (Sheets)</div>
+            <p class="toggle-desc">
+              Sets today&rsquo;s DD.MM.YY on status change (off if using Apps Script).
+            </p>
+          </div>
+          <label class="switch" title="Extension auto-fill calling date (requires Debugger ON)">
+            <input type="checkbox" id="sheetsAutoDateToggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row">
+          <div>
+            <div class="toggle-title">Send Outline Button (Email Click)</div>
+            <p class="toggle-desc">
+              Shows Send Outline above Email cells (requires Outline Tab Name).
+            </p>
+          </div>
+          <label class="switch" title="Show floating Send Outline pill on Email click">
+            <input type="checkbox" id="sheetsOutlineToggle" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="tab-grid">
+          <label class="tab-field" title="Click-copy only runs on this tab when set (leave blank for all tabs)">
+            <span class="toggle-title">My Sheet Tab</span>
+            <input type="text" id="preferredTabInput" placeholder="e.g. Zihad Vai" />
+          </label>
+
+          <label class="tab-field" title="Required: exact Outline tab name (e.g. Need Outline)">
+            <span class="toggle-title">Outline Tab <span class="req-star">*</span></span>
+            <input type="text" id="outlineTabInput" placeholder="Need Outline (required)" />
+          </label>
+        </div>
+
+        <div class="apps-script-box">
+          <button type="button" class="mini-script-btn" id="copyAppsScriptBtn" disabled>
+            Copy Zero-Banner Apps Script (Date + Outline)
+          </button>
+          <p class="mini-note" id="appsScriptReqHint">
+            Enter Outline Tab Name first to copy Apps Script.
+          </p>
+          <label class="tab-field compact-field" title="Paste deployed Apps Script Web App (/exec) URL so Send Outline runs Apps Script with zero debug banner">
+            <span class="toggle-title">Outline Apps Script Web App URL</span>
+            <input type="text" id="outlineWebAppUrlInput" placeholder="https://script.google.com/macros/s/.../exec" />
+          </label>
+        </div>
+      </section>
+
+      <section class="target-box">
+        <div class="target-box-header">
+          <span class="toggle-title">Daily Targets &amp; Countdown</span>
+          <span class="source-pill" id="popupTargetSource">Today</span>
+        </div>
+        <div class="target-grid">
+          <label class="target-field">
+            <span>Call Target</span>
+            <input type="number" id="popupCallTarget" min="0" step="1" placeholder="e.g. 100" />
+          </label>
+          <label class="target-field">
+            <span>Receive Target</span>
+            <input type="number" id="popupReceiveTarget" min="0" step="1" placeholder="e.g. 40" />
+          </label>
+        </div>
+        <div class="target-meters">
+          <div class="target-meter">
+            <div class="target-meter-head">
+              <span>Calls Made</span>
+              <strong id="popupCallProgress">0</strong>
+            </div>
+            <div class="target-track"><div class="target-fill" id="popupCallFill"></div></div>
+          </div>
+          <div class="target-meter">
+            <div class="target-meter-head">
+              <span>Calls Received</span>
+              <strong id="popupRecvProgress">0</strong>
+            </div>
+            <div class="target-track"><div class="target-fill is-receive" id="popupRecvFill"></div></div>
+          </div>
         </div>
       </section>
 
@@ -38,7 +158,7 @@
       </button>
 
       <p class="hint" id="statusHint">
-        Copy buttons are off (Report Generator always stays active).
+        SCMS copy buttons are off (Report Generator &amp; Sheets click-copy active).
       </p>
     </main>
     <script src="popup.js"></script>

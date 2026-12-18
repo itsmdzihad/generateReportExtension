@@ -1,79 +1,15 @@
 (() => {
   'use strict';
 
-  const FAB_ID = 'scms-report-fab';
-  const BACKDROP_ID = 'scms-report-backdrop';
-
-  const MONTH_NAMES = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December'
-  ];
-
-  const KEYCAP_DIGITS = ['0️⃣', '1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
-
-  const OUTCOME_META = {
-    INTERESTED: { label: 'Interested', emoji: '🟢' },
-    NOT_INTERESTED: { label: 'Not Interested', emoji: '🔴' },
-    ENROLLED: { label: 'Enrolled', emoji: '✅' },
-    NO_RESPONSE: { label: 'No Response on Enrollment', emoji: '⚪' },
-    NEXT_BATCH: { label: 'Next Batch', emoji: '⏭️' },
-    WILL_THINK: { label: 'Will Think', emoji: '🟡' }
-  };
+  const S = window.SCMSReportShared;
+  if (!S) return;
 
   let cachedCallLists = null;
   let cachedCallers = [];
   let cachedUser = null;
+  let discoveredBasePaths = [];
+  const listDetailUrlMap = new Map(); // listId -> string
   const cachedListDetails = new Map();
-
-  // ---- Date & Formatting Helpers ----
-
-  function toLocalDateKey(input) {
-    if (!input) return null;
-    let raw = input;
-    if (typeof raw === 'string' && raw.startsWith('$D')) {
-      raw = raw.slice(2);
-    }
-    const date = raw instanceof Date ? raw : new Date(raw);
-    if (Number.isNaN(date.getTime())) return null;
-
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, '0');
-    const d = String(date.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-
-  function getTodayDateKey() {
-    return toLocalDateKey(new Date());
-  }
-
-  function formatDisplayDate(dateKey) {
-    const parts = (dateKey || '').split('-').map(Number);
-    if (parts.length !== 3 || parts.some(Number.isNaN)) return dateKey || '';
-    const [year, month, day] = parts;
-    const monthName = MONTH_NAMES[month - 1] || '';
-    return `${day} ${monthName} ${year}`;
-  }
-
-  function pct(part, total) {
-    if (!total) return '0.00%';
-    return ((part / total) * 100).toFixed(2) + '%';
-  }
-
-  function getNumberBadge(index) {
-    const num = index + 1;
-    if (num >= 1 && num <= 10) return KEYCAP_DIGITS[num];
-    return `${num}.`;
-  }
 
   // ---- Next.js RSC & HTML Payload Parsers ----
 
@@ -89,6 +25,22 @@
       }
     }
     return chunks.join('');
+  }
+
+  function extractRscObjectsFromCurrentDocument() {
+    const chunks = [];
+    try {
+      const scripts = document.querySelectorAll('script');
+      for (const s of scripts) {
+        const txt = s.textContent || '';
+        if (!txt.includes('__next_f')) continue;
+        const stream = extractFlightStreamFromHtml(txt);
+        if (stream) chunks.push(stream);
+      }
+    } catch (_) {
+      // Ignore DOM script access issues
+    }
+    return chunks.length > 0 ? parseRscLines(chunks.join('\n')) : [];
   }
 
   function parseRscLines(streamText) {
@@ -161,7 +113,6 @@
     const text = await res.text();
     let objects = parseResponseToRscObjects(text, contentType);
 
-    // If Next.js returned an empty RSC shell without data, fall back to plain HTML fetch
     if (objects.length === 0 && !contentType.includes('text/html')) {
       const htmlRes = await fetch(url, { credentials: 'include' });
       if (htmlRes.ok) {
@@ -180,7 +131,6 @@
     for (const el of candidates) {
       const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
       if (!text) continue;
-      // Header profile button typically shows initials + Full Name + "Agent"
       if (/\bAgent\b/i.test(text) || /\bAdmin\b/i.test(text)) {
         const cleaned = text
           .replace(/^[A-Z]{1,3}\s+/, '')
@@ -225,45 +175,246 @@
     return { id: null, name: 'Caller' };
   }
 
+  function discoverScmsBasePaths() {
+    const found = [];
+    const addPath = (p) => {
+      if (!p || typeof p !== 'string') return;
+      let clean = p.split('?')[0].split('#')[0].replace(/\/+$/, '');
+      if (!clean || clean === '/' || !clean.startsWith('/')) return;
+      // Strip trailing UUID/ID or /details/<id> to get the collection base path
+      clean = clean
+        .replace(/\/details\/[a-z0-9_-]{8,}$/i, '')
+        .replace(/\/[0-9a-f]{8}-[0-9a-f-]{27}$/i, '')
+        .replace(/\/c[a-z0-9]{16,}$/i, '');
+      if (clean && !found.includes(clean)) {
+        found.push(clean);
+      }
+    };
+
+    try {
+      // 1. Discover directly from SCMS navigation / sidebar / breadcrumb links (e.g., "Campaign List")
+      const navLinks = document.querySelectorAll('aside a[href], nav a[href], header a[href]');
+      for (const a of navLinks) {
+        const text = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        const href = a.getAttribute('href') || '';
+        if (/^(campaign\s*lists?|call\s*lists?|campaigns)$/i.test(text)) {
+          addPath(href);
+        }
+      }
+      // 2. Discover from table / card links to individual campaigns on the current page
+      const rowLinks = document.querySelectorAll('main a[href]');
+      for (const a of rowLinks) {
+        const href = a.getAttribute('href') || '';
+        if (/\/(call-lists|campaigns?|campaign-lists?)\//i.test(href)) {
+          addPath(href);
+        }
+      }
+    } catch (_) {
+      // Ignore DOM query issues
+    }
+
+    // 3. Current page path if it looks like a campaign / call-list route
+    if (/\/(call-lists|campaigns?|campaign-lists?)/i.test(window.location.pathname)) {
+      addPath(window.location.pathname);
+    }
+
+    // 4. Known fallback routes
+    for (const fallback of ['/campaigns', '/campaign-list', '/campaign-lists', '/call-lists']) {
+      addPath(fallback);
+    }
+
+    discoveredBasePaths = found;
+    return found;
+  }
+
+  function looksLikeCampaignItem(d) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return false;
+    const id = d.id ?? d._id;
+    const name = d.name ?? d.title;
+    if ((typeof id !== 'string' && typeof id !== 'number') || !String(id).trim()) return false;
+    if (typeof name !== 'string' || !name.trim()) return false;
+    // Exclude student/caller rows
+    if ('phone' in d || 'mobile' in d || 'callStatus' in d || 'lastCalledAt' in d || 'email' in d) {
+      return false;
+    }
+    return (
+      'status' in d ||
+      'isActive' in d ||
+      'batchName' in d ||
+      'batch' in d ||
+      'callType' in d ||
+      'createdBy' in d ||
+      'responsibleCallers' in d ||
+      'totalStudents' in d ||
+      'studentsCount' in d ||
+      '_count' in d
+    );
+  }
+
+  function normalizeCampaignItem(item, basePath = '') {
+    const id = String(item.id ?? item._id);
+    const name = String(item.name ?? item.title).trim();
+    const rawBatch =
+      item.batchName ||
+      (typeof item.batch === 'string' ? item.batch : item.batch?.name || item.batch?.title || '');
+    const status = String(
+      item.status ||
+        (item.isActive === true ? 'ACTIVE' : item.isActive === false ? 'INACTIVE' : 'ACTIVE')
+    ).toUpperCase();
+
+    if (basePath && !listDetailUrlMap.has(id)) {
+      listDetailUrlMap.set(id, `${basePath}/${encodeURIComponent(id)}`);
+    }
+
+    return {
+      ...item,
+      id,
+      name,
+      batchName: String(rawBatch || ''),
+      status
+    };
+  }
+
+  function collectCampaignsAndCallersFromObjects(objects, byId, callersMap, basePath = '') {
+    let added = 0;
+    for (const obj of objects || []) {
+      const arrayHolders = findObjectsMatching(
+        obj,
+        (node) => Array.isArray(node) && node.length > 0 && node.some(looksLikeCampaignItem)
+      );
+      for (const arr of arrayHolders) {
+        for (const raw of arr) {
+          if (!looksLikeCampaignItem(raw)) continue;
+          const norm = normalizeCampaignItem(raw, basePath);
+          if (!byId.has(norm.id)) {
+            byId.set(norm.id, norm);
+            added += 1;
+          }
+        }
+      }
+
+      // Also capture single campaign detail when viewing a Details page directly
+      const detailHolders = findObjectsMatching(
+        obj,
+        (node) =>
+          node &&
+          !Array.isArray(node) &&
+          (looksLikeCampaignItem(node.detail) ||
+            looksLikeCampaignItem(node.campaign) ||
+            looksLikeCampaignItem(node.callList))
+      );
+      for (const h of detailHolders) {
+        const rawDetail = h.detail || h.campaign || h.callList;
+        const norm = normalizeCampaignItem(rawDetail, basePath);
+        if (!byId.has(norm.id)) {
+          byId.set(norm.id, norm);
+          added += 1;
+        }
+      }
+
+      const callerHolders = findObjectsMatching(
+        obj,
+        (node) =>
+          node &&
+          !Array.isArray(node) &&
+          (Array.isArray(node.callers) || Array.isArray(node.responsibleCallers))
+      );
+      for (const h of callerHolders) {
+        for (const c of [...(h.callers || []), ...(h.responsibleCallers || [])]) {
+          if (c && c.id && c.name) callersMap.set(c.id, c);
+        }
+      }
+    }
+    return added;
+  }
+
+  async function fetchJsonSafe(url) {
+    try {
+      const res = await fetch(url, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' }
+      });
+      if (!res.ok) return null;
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) return null;
+      return await res.json();
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function fetchCallLists(forceRefresh = false) {
     if (cachedCallLists && !forceRefresh) {
       return { lists: cachedCallLists, callers: cachedCallers };
     }
 
-    const urls = [
-      '/call-lists?type=PROMOTIONAL',
-      '/call-lists?type=REGULAR'
-    ];
-
-    const settled = await Promise.allSettled(urls.map((u) => fetchRscObjects(u)));
     const byId = new Map();
     const callersMap = new Map();
+    const basePaths = discoverScmsBasePaths();
+    let lastError = null;
+    let anySuccess = false;
 
-    for (const result of settled) {
-      if (result.status !== 'fulfilled') continue;
-      for (const obj of result.value) {
-        const listHolders = findObjectsMatching(
-          obj,
-          (node) =>
-            node &&
-            !Array.isArray(node) &&
-            Array.isArray(node.data) &&
-            node.data.some((d) => d && typeof d === 'object' && d.id && d.name && 'status' in d)
-        );
+    // 1. Fast local check: already hydrated payload in current document <script> tags
+    const docObjects = extractRscObjectsFromCurrentDocument();
+    if (docObjects.length > 0) {
+      collectCampaignsAndCallersFromObjects(
+        docObjects,
+        byId,
+        callersMap,
+        basePaths[0] || '/campaigns'
+      );
+    }
 
-        for (const holder of listHolders) {
-          for (const item of holder.data) {
-            if (item && item.id && !byId.has(item.id)) {
-              byId.set(item.id, item);
-            }
-          }
-          if (Array.isArray(holder.callers)) {
-            for (const c of holder.callers) {
-              if (c && c.id && c.name) callersMap.set(c.id, c);
-            }
-          }
+    // 2. Query discovered base path(s) (trying DOM-discovered route first, stopping once populated)
+    for (const base of basePaths) {
+      const candidateUrls = [
+        `${base}?type=PROMOTIONAL`,
+        `${base}?type=REGULAR`,
+        base
+      ];
+      const settled = await Promise.allSettled(candidateUrls.map((u) => fetchRscObjects(u)));
+      let foundInThisBase = 0;
+
+      for (let i = 0; i < settled.length; i += 1) {
+        const res = settled[i];
+        if (res.status === 'fulfilled') {
+          anySuccess = true;
+          foundInThisBase += collectCampaignsAndCallersFromObjects(
+            res.value,
+            byId,
+            callersMap,
+            base
+          );
+        } else {
+          lastError = res.reason;
         }
       }
+
+      if (foundInThisBase > 0) {
+        break;
+      }
+    }
+
+    // 3. Optional REST API fallback if RSC routes yielded no lists
+    if (byId.size === 0) {
+      const apiCandidates = [
+        '/api/campaigns?type=PROMOTIONAL',
+        '/api/campaigns?type=REGULAR',
+        '/api/campaigns',
+        '/api/call-lists?type=PROMOTIONAL',
+        '/api/call-lists?type=REGULAR',
+        '/api/call-lists'
+      ];
+      const apiResults = await Promise.all(apiCandidates.map((u) => fetchJsonSafe(u)));
+      for (const json of apiResults) {
+        if (!json) continue;
+        anySuccess = true;
+        collectCampaignsAndCallersFromObjects([json], byId, callersMap, basePaths[0] || '/campaigns');
+      }
+    }
+
+    if (byId.size === 0 && !anySuccess && lastError) {
+      throw lastError;
     }
 
     const lists = Array.from(byId.values()).sort((a, b) => {
@@ -281,51 +432,124 @@
     return { lists, callers: cachedCallers };
   }
 
-  async function fetchCallListDetail(listId, forceRefresh = false) {
-    if (!forceRefresh && cachedListDetails.has(listId)) {
-      return cachedListDetails.get(listId);
-    }
+  function looksLikeStudentRow(s) {
+    return Boolean(
+      s &&
+        typeof s === 'object' &&
+        !Array.isArray(s) &&
+        ('callStatus' in s || 'lastCalledAt' in s) &&
+        ('name' in s || 'phone' in s || 'mobile' in s || 'studentName' in s)
+    );
+  }
 
-    const objects = await fetchRscObjects(`/call-lists/${encodeURIComponent(listId)}`);
-
+  function extractDetailAndStudentsFromObjects(objects, listId) {
     let detail = null;
     let students = [];
 
-    for (const obj of objects) {
+    for (const obj of objects || []) {
       if (!detail) {
         const detailHolders = findObjectsMatching(
           obj,
-          (node) =>
-            node &&
-            !Array.isArray(node) &&
-            node.detail &&
-            typeof node.detail === 'object' &&
-            node.detail.id === listId
+          (node) => {
+            if (!node || Array.isArray(node)) return false;
+            const candidate = node.detail || node.campaign || node.callList;
+            return candidate && typeof candidate === 'object' && String(candidate.id ?? candidate._id) === String(listId);
+          }
         );
         if (detailHolders.length > 0) {
-          detail = detailHolders[0].detail;
+          detail = detailHolders[0].detail || detailHolders[0].campaign || detailHolders[0].callList;
         }
       }
 
       const studentHolders = findObjectsMatching(
         obj,
-        (node) => node && !Array.isArray(node) && Array.isArray(node.students)
+        (node) =>
+          (node && !Array.isArray(node) && (Array.isArray(node.students) || Array.isArray(node.leads))) ||
+          (Array.isArray(node) && node.length > 0 && node.some(looksLikeStudentRow))
       );
-      if (studentHolders.length > 0) {
-        for (const holder of studentHolders) {
-          if (holder.students.length >= students.length) {
-            students = holder.students;
-          }
+      for (const holder of studentHolders) {
+        const arr = Array.isArray(holder) ? holder : holder.students || holder.leads || [];
+        if (arr.length >= students.length) {
+          students = arr;
         }
       }
     }
 
-    const payload = { detail, students };
-    cachedListDetails.set(listId, payload);
-    return payload;
+    return { detail, students };
   }
 
-  // ---- Statistics & Report Generation ----
+  async function fetchCallListDetail(listId, forceRefresh = false) {
+    if (!forceRefresh && cachedListDetails.has(listId)) {
+      return cachedListDetails.get(listId);
+    }
+
+    const encodedId = encodeURIComponent(listId);
+    const bases = discoveredBasePaths.length > 0 ? discoveredBasePaths : discoverScmsBasePaths();
+    const candidateUrls = [];
+    const addDetailUrl = (u) => {
+      if (u && !candidateUrls.includes(u)) candidateUrls.push(u);
+    };
+
+    if (window.location.pathname.includes(String(listId))) {
+      addDetailUrl(window.location.pathname);
+    }
+    if (listDetailUrlMap.has(String(listId))) {
+      addDetailUrl(listDetailUrlMap.get(String(listId)));
+    }
+    for (const b of bases) {
+      addDetailUrl(`${b}/${encodedId}`);
+      addDetailUrl(`${b}/details/${encodedId}`);
+    }
+
+    let bestPayload = { detail: null, students: [] };
+
+    // Check current document scripts if user is already viewing this detail page
+    if (window.location.pathname.includes(String(listId))) {
+      const docObjs = extractRscObjectsFromCurrentDocument();
+      const parsed = extractDetailAndStudentsFromObjects(docObjs, listId);
+      if (parsed.students.length > 0 || parsed.detail) {
+        bestPayload = parsed;
+      }
+    }
+
+    if (bestPayload.students.length === 0) {
+      for (const url of candidateUrls) {
+        try {
+          const objects = await fetchRscObjects(url);
+          const parsed = extractDetailAndStudentsFromObjects(objects, listId);
+          if (parsed.students.length > bestPayload.students.length || (!bestPayload.detail && parsed.detail)) {
+            bestPayload = {
+              detail: parsed.detail || bestPayload.detail,
+              students: parsed.students.length > 0 ? parsed.students : bestPayload.students
+            };
+          }
+          if (bestPayload.students.length > 0) break;
+        } catch (_) {
+          // Try next candidate detail URL
+        }
+      }
+    }
+
+    if (bestPayload.students.length === 0) {
+      for (const apiUrl of [`/api/campaigns/${encodedId}`, `/api/call-lists/${encodedId}`]) {
+        const json = await fetchJsonSafe(apiUrl);
+        if (!json) continue;
+        const parsed = extractDetailAndStudentsFromObjects([json], listId);
+        if (parsed.students.length > 0 || parsed.detail) {
+          bestPayload = {
+            detail: parsed.detail || bestPayload.detail,
+            students: parsed.students.length > 0 ? parsed.students : bestPayload.students
+          };
+          break;
+        }
+      }
+    }
+
+    cachedListDetails.set(listId, bestPayload);
+    return bestPayload;
+  }
+
+  // ---- SCMS Normalization ----
 
   function normalizeOutcomeKey(student) {
     const rawId =
@@ -335,12 +559,11 @@
         ? student.outcome.name.trim().toUpperCase().replace(/\s+/g, '_')
         : null);
 
-    if (!rawId) return 'NO_RESPONSE';
-    return rawId;
+    return rawId || 'NO_RESPONSE';
   }
 
   function resolveOutcomeMeta(key, student) {
-    if (OUTCOME_META[key]) return OUTCOME_META[key];
+    if (S.OUTCOME_META[key]) return S.OUTCOME_META[key];
     const fallbackName =
       student?.outcome?.name ||
       key
@@ -351,79 +574,28 @@
     return { label: fallbackName, emoji: '⚪' };
   }
 
-  function filterStudentsForReport(students, { dateKey, callerId, callerName, onlyMyCalls }) {
+  function filterStudentsForReport(students, { dateKey, callerId, callerName, filterEnabled }) {
     return (students || []).filter((s) => {
-      if (!s || !s.callStatus || s.callStatus === 'NOT_CALLED') return false;
+      if (!s || !s.callStatus || s.callStatus === 'NOT_CALLED' || s.callStatus === 'NOT_YET_CALLED') {
+        return false;
+      }
 
-      const calledKey = toLocalDateKey(s.lastCalledAt);
+      const calledKey = S.toLocalDateKey(s.lastCalledAt || s.calledAt);
       if (!calledKey || calledKey !== dateKey) return false;
 
-      if (onlyMyCalls) {
-        if (callerId && s.callerId) {
-          return s.callerId === callerId;
+      if (filterEnabled) {
+        const sCallerId = s.callerId || s.caller?.id || s.agent?.id || null;
+        const sCallerName = s.callerName || s.caller?.name || s.agent?.name || s.agentName || '';
+        if (callerId && sCallerId) {
+          return String(sCallerId) === String(callerId);
         }
-        if (callerName && s.callerName) {
-          return s.callerName.toLowerCase() === callerName.toLowerCase();
+        if (callerName && sCallerName) {
+          return sCallerName.toLowerCase() === callerName.toLowerCase();
         }
       }
 
       return true;
     });
-  }
-
-  function computeCategoryStats(listName, batchName, students, filterOpts) {
-    const matched = filterStudentsForReport(students, filterOpts);
-
-    const stats = {
-      name: listName,
-      batchName: batchName || '',
-      totalCalls: matched.length,
-      answered: 0,
-      notAnswered: 0,
-      failedWrong: 0,
-      noAnswer: 0,
-      busy: 0,
-      switchedOff: 0,
-      outcomes: new Map() // key -> { label, emoji, count }
-    };
-
-    for (const s of matched) {
-      const status = String(s.callStatus || '').toUpperCase();
-
-      if (status === 'ANSWERED') {
-        stats.answered += 1;
-        const outcomeKey = normalizeOutcomeKey(s);
-        const meta = resolveOutcomeMeta(outcomeKey, s);
-        const existing = stats.outcomes.get(outcomeKey) || {
-          key: outcomeKey,
-          label: meta.label,
-          emoji: meta.emoji,
-          count: 0
-        };
-        existing.count += 1;
-        stats.outcomes.set(outcomeKey, existing);
-      } else if (status === 'NO_ANSWER') {
-        stats.notAnswered += 1;
-        stats.noAnswer += 1;
-      } else if (status === 'BUSY') {
-        stats.notAnswered += 1;
-        stats.busy += 1;
-      } else if (status === 'SWITCHED_OFF') {
-        stats.notAnswered += 1;
-        stats.switchedOff += 1;
-      } else if (
-        status === 'FAILED' ||
-        status === 'WRONG_NUMBER' ||
-        status === 'INVALID_NUMBER'
-      ) {
-        stats.failedWrong += 1;
-      } else {
-        // Any other non-answered dial attempt
-        stats.notAnswered += 1;
-      }
-    }
-
-    return stats;
   }
 
   function formatBatchToken(batchName) {
@@ -447,1242 +619,201 @@
     return seen.join(' & ');
   }
 
-  const KNOWN_TEMPLATE_BLOCKS = new Set([
-    'categories',
-    'outcomes',
-    'if_merged',
-    'if_single',
-    'if_failed_wrong',
-    'if_outcomes',
-    'if_no_outcomes'
-  ]);
+  function openScmsReportModal() {
+    S.openReportModal({
+      sourceKey: 'scms',
+      itemNoun: 'call list',
+      subtitle: 'Select the call lists you worked on, then generate & copy your formatted report.',
+      campaignPlaceholder: 'e.g. FDE Batch One Calling Campaign (`fde-batch1`) & L1: B15',
+      searchPlaceholder: 'Search call lists or batch...',
+      checkboxLabel: 'Only my calls',
+      checkboxTitle: 'Count only calls made by the caller above',
+      checkboxDefaultChecked: true,
+      autoDetectTitle: 'Scan active lists for calls made on the selected date',
+      loadingText: 'Loading call lists...',
+      loadErrorHint: 'Make sure you are signed in to SCMS.',
+      getDefaultCampaignTitle: buildDefaultCampaignTitle,
+      getAutoDetectCandidates: (items) => items.filter((l) => l.status === 'ACTIVE'),
+      async loadInitialData() {
+        const [{ lists, callers }, user] = await Promise.all([
+          fetchCallLists(true),
+          fetchCurrentUser(cachedCallers)
+        ]);
+        const resolvedUser = user.id ? user : await fetchCurrentUser(callers);
+        const pathMatch = window.location.pathname.match(
+          /\/([0-9a-f]{8}-[0-9a-f-]{27}|c[a-z0-9]{16,})(?:\/|$)/i
+        );
+        const preselectedIds =
+          pathMatch && lists.some((l) => l.id === pathMatch[1]) ? [pathMatch[1]] : [];
 
-  const DEFAULT_REPORT_TEMPLATE = [
-    '📊 **CALLING CAMPAIGN REPORT**',
-    '',
-    '**Campaign:** {{campaign}}',
-    '**Date:** {{date}}',
-    '**Caller:** {{caller}}',
-    '',
-    '━━━━━━━━━━━━━━━━━━',
-    '',
-    '📞 **CALLING STATISTICS (BY CATEGORY)**',
-    '',
-    '{{#categories}}',
-    '{{badge}} **{{name}}**',
-    '- Total Calls: {{total_calls}} | Answered: {{answered}} ({{answered_pct}}) | Not Answered: {{not_answered}} ({{not_answered_pct}}) | Failed/Wrong: {{failed_wrong}} ({{failed_wrong_pct}})',
-    '',
-    '{{/categories}}',
-    '📌 **OVERALL CALLING SUMMARY{{merged_tag}}**',
-    '- {{total_label}}: {{total_calls}}',
-    '- Call Answered: {{answered}} ({{answered_pct}})',
-    '- Call Not Answered: {{not_answered}} ({{not_answered_pct}})',
-    '- Failed / Wrong Number: {{failed_wrong}} ({{failed_wrong_pct}})',
-    '',
-    '📱 **CALL STATUS BREAKDOWN{{merged_tag}}**',
-    '{{status_line_emoji}}',
-    '',
-    '🎯 **ENROLLMENT INTEREST STATISTICS{{merged_tag}}** *(Based on {{answered}} answered calls)*',
-    '{{#if_outcomes}}',
-    '{{#outcomes}}',
-    '{{emoji}} {{label}}: {{count}} ({{pct}})',
-    '{{/outcomes}}',
-    '{{/if_outcomes}}',
-    '{{#if_no_outcomes}}',
-    '- No answered calls recorded.',
-    '{{/if_no_outcomes}}'
-  ].join('\n');
-
-  const AI_FORMAT_PROMPT = [
-    'I use the "SCMS Report Generator" Chrome extension to generate calling campaign reports.',
-    'It supports custom report templates using {{placeholder}} variables and {{#block}}...{{/block}} sections, and automatically merges stats when 1 or multiple call lists/campaigns are selected.',
-    '',
-    'Please create a NEW custom report template for me based on my preferred style/instructions (I will describe my style below, or ask me what style I want).',
-    '',
-    'STRICT TEMPLATE RULES:',
-    '1. Keep the exact {{placeholder}} and {{#block}}...{{/block}} names below — do not invent new placeholder names.',
-    '2. Keep {{#categories}}...{{/categories}} so multi-campaign / multi-list reports still list every selected campaign.',
-    '3. Return the final template inside a single plain-text/markdown code block so I can copy and paste it directly into the extension.',
-    '',
-    'AVAILABLE PLACEHOLDERS:',
-    '- Header & Meta:',
-    '  {{campaign}}        -> Campaign / batch header',
-    '  {{date}}            -> Formatted date (e.g. 16 December 2026)',
-    '  {{date_iso}}        -> ISO date (e.g. 2026-12-16)',
-    '  {{caller}}          -> Caller name',
-    '  {{merged_tag}}      -> " (MERGED)" when multiple lists are selected, otherwise empty',
-    '  {{merged_label}}    -> "MERGED" when multiple lists are selected, otherwise empty',
-    '  {{total_label}}     -> "Total Call Count Today" (if today) or "Total Call Count"',
-    '  {{category_count}}  -> Number of selected call lists',
-    '',
-    '- Overall / Merged Totals (across all selected lists):',
-    '  {{total_calls}}     -> Total dials',
-    '  {{answered}}, {{answered_pct}}',
-    '  {{not_answered}}, {{not_answered_pct}}',
-    '  {{failed_wrong}}, {{failed_wrong_pct}}',
-    '  {{no_answer}}, {{no_answer_pct}}',
-    '  {{busy}}, {{busy_pct}}',
-    '  {{switched_off}}, {{switched_off_pct}}',
-    '  {{status_line}}       -> Plain status line (no emojis): Answered: X | No Answer: Y | Busy: Z | Switched Off: W (+ Failed/Wrong if > 0)',
-    '  {{status_line_emoji}} -> Status line with emojis: ✅ Answered: X | 📵 No Answer: Y | 📵 Busy: Z | 📵 Switched Off: W (+ Failed/Wrong if > 0)',
-    '',
-    '- Direct Outcome Shortcuts (global totals, 0 / 0.00% if none):',
-    '  {{interested}}, {{interested_pct}}',
-    '  {{not_interested}}, {{not_interested_pct}}',
-    '  {{enrolled}}, {{enrolled_pct}}',
-    '  {{no_response}}, {{no_response_pct}}',
-    '  {{next_batch}}, {{next_batch_pct}}',
-    '  {{will_think}}, {{will_think_pct}}',
-    '',
-    '- Per-Campaign / Category Loop:',
-    '  {{#categories}} ... {{/categories}}',
-    '  Inside this loop you can use:',
-    '  {{index}} (1, 2...), {{badge}} (1️⃣, 2️⃣...), {{name}} (list name), {{batch}} (batch name),',
-    '  {{total_calls}}, {{answered}}, {{answered_pct}}, {{not_answered}}, {{not_answered_pct}},',
-    '  {{failed_wrong}}, {{failed_wrong_pct}}, {{no_answer}}, {{busy}}, {{switched_off}},',
-    '  plus nested {{#outcomes}}...{{/outcomes}} if you want outcomes per category.',
-    '',
-    '- Dynamic Outcomes Loop (sorted highest count first):',
-    '  {{#outcomes}} ... {{/outcomes}}',
-    '  Inside this loop you can use:',
-    '  {{emoji}}, {{label}}, {{key}}, {{count}}, {{pct}}, {{index}}, {{badge}}',
-    '',
-    '- Conditional Blocks:',
-    '  {{#if_merged}}...{{/if_merged}}             -> Only shown when 2+ lists are selected',
-    '  {{#if_single}}...{{/if_single}}             -> Only shown when 1 list is selected',
-    '  {{#if_failed_wrong}}...{{/if_failed_wrong}} -> Only shown when failed/wrong > 0',
-    '  {{#if_outcomes}}...{{/if_outcomes}}         -> Only shown when at least 1 answered outcome exists',
-    '  {{#if_no_outcomes}}...{{/if_no_outcomes}}   -> Only shown when 0 answered calls exist',
-    '',
-    'REFERENCE EXAMPLE (Current Default Template):',
-    '```text',
-    DEFAULT_REPORT_TEMPLATE,
-    '```',
-    '',
-    'MY DESIRED STYLE / CHANGES:',
-    '(Write your preferred format style here, e.g. concise Slack format, Bangla headers, table-like summary, etc.)'
-  ].join('\n');
-
-  function parseTemplateAst(template) {
-    const tagRegex =
-      /(?:^|(?<=\n))[ \t]*\{\{([#/])([a-zA-Z0-9_]+)\}\}[ \t]*(?:\r?\n|$)|\{\{([#/])([a-zA-Z0-9_]+)\}\}/g;
-    const root = { type: 'root', children: [] };
-    const stack = [root];
-    const unknownBlocks = new Set();
-    let lastIndex = 0;
-    let match;
-
-    while ((match = tagRegex.exec(template)) !== null) {
-      if (match.index > lastIndex) {
-        stack[stack.length - 1].children.push({
-          type: 'text',
-          value: template.slice(lastIndex, match.index)
-        });
-      }
-
-      const kind = match[1] || match[3];
-      const name = match[2] || match[4];
-
-      if (kind === '#') {
-        if (!KNOWN_TEMPLATE_BLOCKS.has(name)) {
-          unknownBlocks.add(name);
-        }
-        const blockNode = { type: 'block', name, children: [] };
-        stack[stack.length - 1].children.push(blockNode);
-        stack.push(blockNode);
-      } else {
-        const top = stack[stack.length - 1];
-        if (top.type !== 'block' || top.name !== name) {
-          return {
-            ast: null,
-            unknownBlocks: Array.from(unknownBlocks),
-            error:
-              top.type === 'block'
-                ? `Expected {{/${top.name}}} before {{/${name}}}.`
-                : `Unexpected closing tag {{/${name}}} with no matching {{#${name}}}.`
-          };
-        }
-        stack.pop();
-      }
-
-      lastIndex = tagRegex.lastIndex;
-    }
-
-    if (lastIndex < template.length) {
-      stack[stack.length - 1].children.push({
-        type: 'text',
-        value: template.slice(lastIndex)
-      });
-    }
-
-    if (stack.length > 1) {
-      const unclosed = stack[stack.length - 1];
-      return {
-        ast: null,
-        unknownBlocks: Array.from(unknownBlocks),
-        error: `Unclosed section {{#${unclosed.name}}} (missing {{/${unclosed.name}}}).`
-      };
-    }
-
-    return { ast: root, unknownBlocks: Array.from(unknownBlocks), error: null };
-  }
-
-  function validateCustomTemplate(template) {
-    const raw = typeof template === 'string' ? template : '';
-    if (!raw.trim()) {
-      return { valid: false, error: 'Template cannot be empty.', warning: null };
-    }
-
-    const { error, unknownBlocks } = parseTemplateAst(raw);
-    if (error) {
-      return { valid: false, error, warning: null };
-    }
-
-    const warning =
-      unknownBlocks.length > 0
-        ? `Unknown section tag(s): ${unknownBlocks.map((b) => `{{#${b}}}`).join(', ')}. They will render empty.`
-        : null;
-
-    return { valid: true, error: null, warning };
-  }
-
-  function buildOutcomeShortcuts(outcomesMap, totalAnswered) {
-    const keys = [
-      ['INTERESTED', 'interested'],
-      ['NOT_INTERESTED', 'not_interested'],
-      ['ENROLLED', 'enrolled'],
-      ['NO_RESPONSE', 'no_response'],
-      ['NEXT_BATCH', 'next_batch'],
-      ['WILL_THINK', 'will_think']
-    ];
-    const shortcuts = {};
-    for (const [key, prop] of keys) {
-      const count = outcomesMap?.get(key)?.count || 0;
-      shortcuts[prop] = count;
-      shortcuts[`${prop}_pct`] = pct(count, totalAnswered);
-    }
-    return shortcuts;
-  }
-
-  function sortOutcomesList(outcomesMap, totalAnswered) {
-    return Array.from((outcomesMap || new Map()).values())
-      .sort((a, b) => {
-        if (b.count !== a.count) return b.count - a.count;
-        return a.label.localeCompare(b.label);
-      })
-      .map((item, idx) => ({
-        emoji: item.emoji,
-        label: item.label,
-        key: item.key,
-        count: item.count,
-        pct: pct(item.count, totalAnswered),
-        index: idx + 1,
-        badge: getNumberBadge(idx)
-      }));
-  }
-
-  function buildReportTemplateContext({ campaignTitle, dateKey, callerName, categories }) {
-    const isToday = dateKey === getTodayDateKey();
-    const isMerged = categories.length > 1;
-    const mergedSuffix = isMerged ? ' (MERGED)' : '';
-
-    const merged = {
-      totalCalls: 0,
-      answered: 0,
-      notAnswered: 0,
-      failedWrong: 0,
-      noAnswer: 0,
-      busy: 0,
-      switchedOff: 0,
-      outcomes: new Map()
-    };
-
-    for (const cat of categories) {
-      merged.totalCalls += cat.totalCalls;
-      merged.answered += cat.answered;
-      merged.notAnswered += cat.notAnswered;
-      merged.failedWrong += cat.failedWrong;
-      merged.noAnswer += cat.noAnswer;
-      merged.busy += cat.busy;
-      merged.switchedOff += cat.switchedOff;
-
-      for (const [key, entry] of cat.outcomes.entries()) {
-        const cur = merged.outcomes.get(key) || {
-          key,
-          label: entry.label,
-          emoji: entry.emoji,
-          count: 0
+        return {
+          items: lists.map((l) => ({
+            ...l,
+            batchName: l.batchName || 'No Batch',
+            statusLabel: l.status || 'UNKNOWN',
+            isActive: l.status === 'ACTIVE'
+          })),
+          user: resolvedUser,
+          preselectedIds
         };
-        cur.count += entry.count;
-        merged.outcomes.set(key, cur);
-      }
-    }
-
-    const statusParts = [
-      `✅ Answered: ${merged.answered}`,
-      `📵 No Answer: ${merged.noAnswer}`,
-      `📵 Busy: ${merged.busy}`,
-      `📵 Switched Off: ${merged.switchedOff}`
-    ];
-    if (merged.failedWrong > 0) {
-      statusParts.push(`❌ Failed/Wrong: ${merged.failedWrong}`);
-    }
-
-    const plainStatusParts = [
-      `Answered: ${merged.answered}`,
-      `No Answer: ${merged.noAnswer}`,
-      `Busy: ${merged.busy}`,
-      `Switched Off: ${merged.switchedOff}`
-    ];
-    if (merged.failedWrong > 0) {
-      plainStatusParts.push(`Failed/Wrong: ${merged.failedWrong}`);
-    }
-
-    const categoryContexts = categories.map((cat, idx) => ({
-      index: idx + 1,
-      badge: getNumberBadge(idx),
-      name: cat.name,
-      batch: cat.batchName || '',
-      total_calls: cat.totalCalls,
-      answered: cat.answered,
-      answered_pct: pct(cat.answered, cat.totalCalls),
-      not_answered: cat.notAnswered,
-      not_answered_pct: pct(cat.notAnswered, cat.totalCalls),
-      failed_wrong: cat.failedWrong,
-      failed_wrong_pct: pct(cat.failedWrong, cat.totalCalls),
-      no_answer: cat.noAnswer,
-      no_answer_pct: pct(cat.noAnswer, cat.totalCalls),
-      busy: cat.busy,
-      busy_pct: pct(cat.busy, cat.totalCalls),
-      switched_off: cat.switchedOff,
-      switched_off_pct: pct(cat.switchedOff, cat.totalCalls),
-      ...buildOutcomeShortcuts(cat.outcomes, cat.answered),
-      _outcomes: sortOutcomesList(cat.outcomes, cat.answered),
-      _failed_wrong_count: cat.failedWrong
-    }));
-
-    return {
-      campaign: campaignTitle || 'Calling Campaign',
-      date: formatDisplayDate(dateKey),
-      date_iso: dateKey || '',
-      caller: callerName || 'Caller',
-      merged_tag: mergedSuffix,
-      merged_label: isMerged ? 'MERGED' : '',
-      total_label: isToday ? 'Total Call Count Today' : 'Total Call Count',
-      category_count: categories.length,
-      total_calls: merged.totalCalls,
-      answered: merged.answered,
-      answered_pct: pct(merged.answered, merged.totalCalls),
-      not_answered: merged.notAnswered,
-      not_answered_pct: pct(merged.notAnswered, merged.totalCalls),
-      failed_wrong: merged.failedWrong,
-      failed_wrong_pct: pct(merged.failedWrong, merged.totalCalls),
-      no_answer: merged.noAnswer,
-      no_answer_pct: pct(merged.noAnswer, merged.totalCalls),
-      busy: merged.busy,
-      busy_pct: pct(merged.busy, merged.totalCalls),
-      switched_off: merged.switchedOff,
-      switched_off_pct: pct(merged.switchedOff, merged.totalCalls),
-      status_line: plainStatusParts.join(' | '),
-      status_line_plain: plainStatusParts.join(' | '),
-      status_line_emoji: statusParts.join(' | '),
-      ...buildOutcomeShortcuts(merged.outcomes, merged.answered),
-      _is_merged: isMerged,
-      _failed_wrong_count: merged.failedWrong,
-      _categories: categoryContexts,
-      _outcomes: sortOutcomesList(merged.outcomes, merged.answered)
-    };
-  }
-
-  function renderAstNodes(nodes, ctx) {
-    let out = '';
-    for (const node of nodes) {
-      if (node.type === 'text') {
-        out += node.value.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (full, key) => {
-          if (key.startsWith('_')) return full;
-          return Object.prototype.hasOwnProperty.call(ctx, key) ? String(ctx[key]) : full;
-        });
-        continue;
-      }
-
-      if (node.type === 'block') {
-        if (node.name === 'categories') {
-          for (const catCtx of ctx._categories || []) {
-            out += renderAstNodes(node.children, { ...ctx, ...catCtx });
-          }
-        } else if (node.name === 'outcomes') {
-          for (const outcomeCtx of ctx._outcomes || []) {
-            out += renderAstNodes(node.children, { ...ctx, ...outcomeCtx });
-          }
-        } else if (node.name === 'if_merged') {
-          if (ctx._is_merged) out += renderAstNodes(node.children, ctx);
-        } else if (node.name === 'if_single') {
-          if (!ctx._is_merged) out += renderAstNodes(node.children, ctx);
-        } else if (node.name === 'if_failed_wrong') {
-          if ((ctx._failed_wrong_count || 0) > 0) out += renderAstNodes(node.children, ctx);
-        } else if (node.name === 'if_outcomes') {
-          if ((ctx._outcomes || []).length > 0) out += renderAstNodes(node.children, ctx);
-        } else if (node.name === 'if_no_outcomes') {
-          if ((ctx._outcomes || []).length === 0) out += renderAstNodes(node.children, ctx);
-        }
-      }
-    }
-    return out;
-  }
-
-  function renderReportWithTemplate(template, payload) {
-    const { ast, error } = parseTemplateAst(template);
-    if (error || !ast) {
-      throw new Error(error || 'Invalid custom template.');
-    }
-    const ctx = buildReportTemplateContext(payload);
-    return renderAstNodes(ast.children, ctx).replace(/\n+$/, '');
-  }
-
-  function generateReportText({ campaignTitle, dateKey, callerName, categories, customTemplate }) {
-    const templateToUse =
-      typeof customTemplate === 'string' && customTemplate.trim()
-        ? customTemplate
-        : DEFAULT_REPORT_TEMPLATE;
-    return renderReportWithTemplate(templateToUse, {
-      campaignTitle,
-      dateKey,
-      callerName,
-      categories
-    });
-  }
-
-  function createSampleReportPayload() {
-    const cat1Outcomes = new Map([
-      ['INTERESTED', { key: 'INTERESTED', label: 'Interested', emoji: '🟢', count: 12 }],
-      ['ENROLLED', { key: 'ENROLLED', label: 'Enrolled', emoji: '✅', count: 4 }],
-      ['NO_RESPONSE', { key: 'NO_RESPONSE', label: 'No Response on Enrollment', emoji: '⚪', count: 3 }]
-    ]);
-    const cat2Outcomes = new Map([
-      ['INTERESTED', { key: 'INTERESTED', label: 'Interested', emoji: '🟢', count: 24 }],
-      ['NOT_INTERESTED', { key: 'NOT_INTERESTED', label: 'Not Interested', emoji: '🔴', count: 13 }],
-      ['ENROLLED', { key: 'ENROLLED', label: 'Enrolled', emoji: '✅', count: 6 }],
-      ['NO_RESPONSE', { key: 'NO_RESPONSE', label: 'No Response on Enrollment', emoji: '⚪', count: 7 }],
-      ['NEXT_BATCH', { key: 'NEXT_BATCH', label: 'Next Batch', emoji: '⏭️', count: 6 }],
-      ['WILL_THINK', { key: 'WILL_THINK', label: 'Will Think', emoji: '🟡', count: 2 }]
-    ]);
-    return {
-      campaignTitle: '`fde-batch1` & L1: B15',
-      dateKey: getTodayDateKey(),
-      callerName: 'Sample Caller',
-      categories: [
-        {
-          name: 'Registered But Non Enrolled Data 9-12',
-          batchName: 'fde-batch1',
-          totalCalls: 32,
-          answered: 19,
-          notAnswered: 13,
-          failedWrong: 0,
-          noAnswer: 7,
-          busy: 4,
-          switchedOff: 2,
-          outcomes: cat1Outcomes
-        },
-        {
-          name: 'Checkout Page Visited But Not Enrolled',
-          batchName: 'L1: B15',
-          totalCalls: 85,
-          answered: 58,
-          notAnswered: 27,
-          failedWrong: 0,
-          noAnswer: 13,
-          busy: 8,
-          switchedOff: 6,
-          outcomes: cat2Outcomes
-        }
-      ]
-    };
-  }
-
-  function loadFormatSettings() {
-    return new Promise((resolve) => {
-      try {
-        if (!chrome?.storage?.local) {
-          resolve({ customReportFormat: '', useCustomReportFormat: false });
-          return;
-        }
-        chrome.storage.local.get(
-          { customReportFormat: '', useCustomReportFormat: false },
-          (res) => {
-            if (chrome.runtime?.lastError) {
-              resolve({ customReportFormat: '', useCustomReportFormat: false });
-              return;
-            }
-            resolve({
-              customReportFormat: typeof res.customReportFormat === 'string' ? res.customReportFormat : '',
-              useCustomReportFormat: res.useCustomReportFormat === true
-            });
-          }
-        );
-      } catch (_) {
-        resolve({ customReportFormat: '', useCustomReportFormat: false });
-      }
-    });
-  }
-
-  function saveFormatSettings(settings) {
-    return new Promise((resolve) => {
-      try {
-        if (!chrome?.storage?.local) {
-          resolve();
-          return;
-        }
-        chrome.storage.local.set(settings, () => resolve());
-      } catch (_) {
-        resolve();
-      }
-    });
-  }
-
-  async function copyText(text) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch (_) {
-      // Fallback below
-    }
-
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.top = '-9999px';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return ok;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  // ---- Modal UI ----
-
-  function createSvgIcon() {
-    return (
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>' +
-      '<polyline points="14 2 14 8 20 8"></polyline>' +
-      '<line x1="16" y1="13" x2="8" y2="13"></line>' +
-      '<line x1="16" y1="17" x2="8" y2="17"></line>' +
-      '<polyline points="10 9 9 9 8 9"></polyline>' +
-      '</svg>'
-    );
-  }
-
-  function ensureFab() {
-    if (!document.body || document.getElementById(FAB_ID)) return;
-
-    const btn = document.createElement('button');
-    btn.id = FAB_ID;
-    btn.type = 'button';
-    btn.className = 'scms-report-fab';
-    btn.title = 'Generate Calling Campaign Report';
-    btn.innerHTML = `${createSvgIcon()}<span>Generate Report</span>`;
-    btn.addEventListener('click', openReportModal);
-    document.body.appendChild(btn);
-  }
-
-  function closeReportModal() {
-    const backdrop = document.getElementById(BACKDROP_ID);
-    if (backdrop) backdrop.remove();
-  }
-
-  async function openReportModal() {
-    if (document.getElementById(BACKDROP_ID)) return;
-
-    const backdrop = document.createElement('div');
-    backdrop.id = BACKDROP_ID;
-    backdrop.className = 'scms-report-backdrop';
-
-    const todayKey = getTodayDateKey();
-
-    backdrop.innerHTML = `
-      <div class="scms-report-modal" role="dialog" aria-modal="true" aria-labelledby="scms-report-title">
-        <div class="scms-report-header">
-          <div>
-            <h2 id="scms-report-title">📊 Calling Campaign Report</h2>
-            <p class="scms-report-subtitle" id="scmsHeaderSubtitle">Select the call lists you worked on, then generate &amp; copy your formatted report.</p>
-          </div>
-          <div class="scms-header-actions">
-            <button type="button" class="scms-btn-secondary scms-format-toggle-btn" id="scmsOpenFormatBtn" title="Customize or upload your own report format">
-              ⚙️ Format: Default
-            </button>
-            <button type="button" class="scms-report-close" id="scmsReportClose" aria-label="Close">&times;</button>
-          </div>
-        </div>
-
-        <div class="scms-report-body" id="scmsReportView">
-          <div class="scms-report-grid">
-            <label class="scms-field">
-              <span>Report Date</span>
-              <input type="date" id="scmsReportDate" value="${todayKey}" />
-            </label>
-            <label class="scms-field">
-              <span>Caller</span>
-              <input type="text" id="scmsReportCaller" placeholder="Loading caller..." />
-            </label>
-          </div>
-
-          <label class="scms-field">
-            <span>Campaign Header (auto-filled from selected lists, editable)</span>
-            <input type="text" id="scmsReportCampaign" placeholder="e.g. FDE Batch One Calling Campaign (\`fde-batch1\`) & L1: B15" />
-          </label>
-
-          <div class="scms-list-toolbar">
-            <input type="text" id="scmsListSearch" class="scms-search-input" placeholder="Search call lists or batch..." />
-            <label class="scms-checkbox-inline" title="Count only calls made by the caller above">
-              <input type="checkbox" id="scmsOnlyMyCalls" checked />
-              <span>Only my calls</span>
-            </label>
-            <button type="button" class="scms-btn-secondary" id="scmsAutoDetectBtn" title="Scan active lists for calls made on the selected date">
-              Auto-detect called
-            </button>
-          </div>
-
-          <div class="scms-list-container" id="scmsListContainer">
-            <div class="scms-list-empty">Loading call lists...</div>
-          </div>
-
-          <div class="scms-preview-wrap" id="scmsPreviewWrap" hidden>
-            <div class="scms-preview-header">
-              <span>Generated Report Preview</span>
-              <span class="scms-copy-badge" id="scmsCopyBadge"></span>
-            </div>
-            <textarea id="scmsReportPreview" rows="11"></textarea>
-          </div>
-        </div>
-
-        <div class="scms-report-body scms-format-view" id="scmsFormatView" hidden>
-          <div class="scms-format-topbar">
-            <span class="scms-format-mode-pill" id="scmsFormatModePill">Active: Default Format</span>
-            <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsBackToReportBtn">
-              &larr; Back to Report
-            </button>
-          </div>
-
-          <div class="scms-step-card">
-            <div class="scms-step-title">Step 1 &mdash; Copy Instructions for ChatGPT / Gemini</div>
-            <p class="scms-step-desc">
-              Copy this prompt and paste it into ChatGPT or Gemini along with how you want your report to look. It contains every required field and loop so single &amp; merged multi-campaign reports keep working.
-            </p>
-            <div class="scms-step-actions">
-              <button type="button" class="scms-btn-primary scms-btn-sm" id="scmsCopyPromptBtn">
-                📋 Copy AI Prompt
-              </button>
-              <span class="scms-copy-badge" id="scmsPromptCopyBadge"></span>
-            </div>
-          </div>
-
-          <div class="scms-step-card">
-            <div class="scms-step-header">
-              <span class="scms-step-title">Step 2 &mdash; Paste or Upload Your Format Template</span>
-              <div class="scms-format-toolbar">
-                <input type="file" id="scmsFormatFileInput" accept=".txt,.md,.template,.tmpl,text/plain,text/markdown" hidden />
-                <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsUploadFormatBtn">
-                  Upload .txt / .md
-                </button>
-                <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsLoadDefaultBtn">
-                  Load Default
-                </button>
-                <button type="button" class="scms-btn-secondary scms-btn-sm" id="scmsTestFormatBtn">
-                  Test Preview
-                </button>
-              </div>
-            </div>
-            <textarea
-              id="scmsCustomFormatInput"
-              class="scms-template-textarea"
-              rows="10"
-              placeholder="Paste the template generated by ChatGPT / Gemini here (or upload a .txt / .md file)..."
-            ></textarea>
-            <div class="scms-validation-msg" id="scmsFormatValidation">
-              Paste a template with {{placeholders}} or click "Load Default" to customize from the built-in format.
-            </div>
-          </div>
-
-          <div class="scms-preview-wrap scms-sample-preview" id="scmsSamplePreviewWrap" hidden>
-            <div class="scms-preview-header">
-              <span>Sample Multi-Campaign Preview</span>
-              <span class="scms-copy-badge is-ok">2 lists merged</span>
-            </div>
-            <textarea id="scmsSamplePreview" rows="9" readonly></textarea>
-          </div>
-        </div>
-
-        <div class="scms-report-footer" id="scmsReportFooter">
-          <div class="scms-status-text" id="scmsStatusText">Select 1 or more call lists.</div>
-          <div class="scms-footer-actions">
-            <button type="button" class="scms-btn-secondary" id="scmsCopyAgainBtn" hidden>Copy Again</button>
-            <button type="button" class="scms-btn-primary" id="scmsGenerateBtn">Generate &amp; Copy Report</button>
-          </div>
-        </div>
-
-        <div class="scms-report-footer scms-format-footer" id="scmsFormatFooter" hidden>
-          <div class="scms-status-text" id="scmsFormatStatusText">Saved custom formats apply to all future reports.</div>
-          <div class="scms-footer-actions">
-            <button type="button" class="scms-btn-secondary" id="scmsUseDefaultBtn">Use Default Format</button>
-            <button type="button" class="scms-btn-primary" id="scmsSaveFormatBtn">Save &amp; Use Custom Format</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    document.body.appendChild(backdrop);
-
-    const closeBtn = backdrop.querySelector('#scmsReportClose');
-    const headerTitle = backdrop.querySelector('#scms-report-title');
-    const headerSubtitle = backdrop.querySelector('#scmsHeaderSubtitle');
-    const openFormatBtn = backdrop.querySelector('#scmsOpenFormatBtn');
-    const reportView = backdrop.querySelector('#scmsReportView');
-    const reportFooter = backdrop.querySelector('#scmsReportFooter');
-    const formatView = backdrop.querySelector('#scmsFormatView');
-    const formatFooter = backdrop.querySelector('#scmsFormatFooter');
-    const formatModePill = backdrop.querySelector('#scmsFormatModePill');
-    const backToReportBtn = backdrop.querySelector('#scmsBackToReportBtn');
-    const copyPromptBtn = backdrop.querySelector('#scmsCopyPromptBtn');
-    const promptCopyBadge = backdrop.querySelector('#scmsPromptCopyBadge');
-    const uploadFormatBtn = backdrop.querySelector('#scmsUploadFormatBtn');
-    const formatFileInput = backdrop.querySelector('#scmsFormatFileInput');
-    const loadDefaultBtn = backdrop.querySelector('#scmsLoadDefaultBtn');
-    const testFormatBtn = backdrop.querySelector('#scmsTestFormatBtn');
-    const customFormatInput = backdrop.querySelector('#scmsCustomFormatInput');
-    const formatValidation = backdrop.querySelector('#scmsFormatValidation');
-    const samplePreviewWrap = backdrop.querySelector('#scmsSamplePreviewWrap');
-    const samplePreviewTextarea = backdrop.querySelector('#scmsSamplePreview');
-    const formatStatusText = backdrop.querySelector('#scmsFormatStatusText');
-    const useDefaultBtn = backdrop.querySelector('#scmsUseDefaultBtn');
-    const saveFormatBtn = backdrop.querySelector('#scmsSaveFormatBtn');
-
-    const dateInput = backdrop.querySelector('#scmsReportDate');
-    const callerInput = backdrop.querySelector('#scmsReportCaller');
-    const campaignInput = backdrop.querySelector('#scmsReportCampaign');
-    const searchInput = backdrop.querySelector('#scmsListSearch');
-    const onlyMyCallsInput = backdrop.querySelector('#scmsOnlyMyCalls');
-    const autoDetectBtn = backdrop.querySelector('#scmsAutoDetectBtn');
-    const listContainer = backdrop.querySelector('#scmsListContainer');
-    const previewWrap = backdrop.querySelector('#scmsPreviewWrap');
-    const previewTextarea = backdrop.querySelector('#scmsReportPreview');
-    const copyBadge = backdrop.querySelector('#scmsCopyBadge');
-    const statusText = backdrop.querySelector('#scmsStatusText');
-    const copyAgainBtn = backdrop.querySelector('#scmsCopyAgainBtn');
-    const generateBtn = backdrop.querySelector('#scmsGenerateBtn');
-
-    let allLists = [];
-    let currentUser = { id: null, name: '' };
-    const selectedIds = new Set();
-    const detectedCounts = new Map(); // listId -> count on selected date
-    let campaignManuallyEdited = false;
-    let formatState = { customReportFormat: '', useCustomReportFormat: false };
-    let isFormatViewOpen = false;
-    let lastReportPayload = null;
-
-    function stripOuterCodeFence(raw) {
-      const trimmed = (raw || '').trim();
-      const fenceMatch = trimmed.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
-      return fenceMatch ? fenceMatch[1] : raw;
-    }
-
-    function refreshFormatIndicators() {
-      const isCustom =
-        formatState.useCustomReportFormat && Boolean(formatState.customReportFormat.trim());
-      openFormatBtn.textContent = isCustom ? '⚙️ Format: Custom' : '⚙️ Format: Default';
-      openFormatBtn.classList.toggle('is-custom-active', isCustom);
-      formatModePill.textContent = isCustom ? 'Active: Custom Format' : 'Active: Default Format';
-      formatModePill.classList.toggle('is-custom', isCustom);
-    }
-
-    function setFormatViewOpen(open) {
-      isFormatViewOpen = open;
-      reportView.hidden = open;
-      reportFooter.hidden = open;
-      formatView.hidden = !open;
-      formatFooter.hidden = !open;
-      openFormatBtn.hidden = open;
-
-      if (open) {
-        headerTitle.textContent = '⚙️ Custom Report Format';
-        headerSubtitle.textContent =
-          'Copy the AI prompt for ChatGPT/Gemini, then paste or upload your custom template.';
-        if (!customFormatInput.value && formatState.customReportFormat) {
-          customFormatInput.value = formatState.customReportFormat;
-        }
-        refreshTemplateValidation();
-      } else {
-        headerTitle.textContent = '📊 Calling Campaign Report';
-        headerSubtitle.textContent =
-          'Select the call lists you worked on, then generate & copy your formatted report.';
-      }
-    }
-
-    function refreshTemplateValidation() {
-      const cleaned = stripOuterCodeFence(customFormatInput.value);
-      if (!cleaned.trim()) {
-        formatValidation.textContent =
-          'Paste a template with {{placeholders}} or click "Load Default" to customize from the built-in format.';
-        formatValidation.className = 'scms-validation-msg';
-        return { valid: false };
-      }
-
-      const check = validateCustomTemplate(cleaned);
-      if (!check.valid) {
-        formatValidation.textContent = `❌ ${check.error}`;
-        formatValidation.className = 'scms-validation-msg is-err';
-      } else if (check.warning) {
-        formatValidation.textContent = `⚠️ ${check.warning}`;
-        formatValidation.className = 'scms-validation-msg is-warn';
-      } else {
-        formatValidation.textContent = '✅ Template syntax looks good.';
-        formatValidation.className = 'scms-validation-msg is-ok';
-      }
-      return check;
-    }
-
-    function rerenderLastReportIfPresent() {
-      if (!lastReportPayload || previewWrap.hidden) return;
-      try {
-        const activeTemplate =
-          formatState.useCustomReportFormat && formatState.customReportFormat.trim()
-            ? formatState.customReportFormat
-            : null;
-        previewTextarea.value = generateReportText({
-          ...lastReportPayload,
-          customTemplate: activeTemplate
-        });
-      } catch (err) {
-        statusText.textContent = `Format error: ${err.message}`;
-      }
-    }
-
-    openFormatBtn.addEventListener('click', () => setFormatViewOpen(true));
-    backToReportBtn.addEventListener('click', () => setFormatViewOpen(false));
-
-    copyPromptBtn.addEventListener('click', async () => {
-      const ok = await copyText(AI_FORMAT_PROMPT);
-      promptCopyBadge.textContent = ok
-        ? '✅ Prompt copied! Paste into ChatGPT / Gemini.'
-        : '⚠️ Copy failed';
-      promptCopyBadge.className = 'scms-copy-badge ' + (ok ? 'is-ok' : 'is-err');
-    });
-
-    uploadFormatBtn.addEventListener('click', () => {
-      formatFileInput.value = '';
-      formatFileInput.click();
-    });
-
-    formatFileInput.addEventListener('change', async (e) => {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      try {
-        const text = await file.text();
-        customFormatInput.value = stripOuterCodeFence(text);
-        const check = refreshTemplateValidation();
-        formatStatusText.textContent = check.valid
-          ? `Loaded "${file.name}". Click "Save & Use Custom Format" to apply.`
-          : `Loaded "${file.name}", please fix the template error above.`;
-      } catch (err) {
-        formatStatusText.textContent = `Could not read file: ${err.message}`;
-      }
-    });
-
-    loadDefaultBtn.addEventListener('click', () => {
-      customFormatInput.value = DEFAULT_REPORT_TEMPLATE;
-      refreshTemplateValidation();
-      formatStatusText.textContent = 'Default template loaded for editing.';
-    });
-
-    customFormatInput.addEventListener('input', () => {
-      refreshTemplateValidation();
-    });
-
-    testFormatBtn.addEventListener('click', () => {
-      const cleaned = stripOuterCodeFence(customFormatInput.value);
-      if (cleaned !== customFormatInput.value) {
-        customFormatInput.value = cleaned;
-      }
-      const check = refreshTemplateValidation();
-      if (!check.valid) {
-        samplePreviewWrap.hidden = true;
-        return;
-      }
-      try {
-        const payload = lastReportPayload || createSampleReportPayload();
-        samplePreviewTextarea.value = renderReportWithTemplate(cleaned, payload);
-        samplePreviewWrap.hidden = false;
-      } catch (err) {
-        formatValidation.textContent = `❌ ${err.message}`;
-        formatValidation.className = 'scms-validation-msg is-err';
-      }
-    });
-
-    useDefaultBtn.addEventListener('click', async () => {
-      formatState = { ...formatState, useCustomReportFormat: false };
-      await saveFormatSettings({ useCustomReportFormat: false });
-      refreshFormatIndicators();
-      rerenderLastReportIfPresent();
-      setFormatViewOpen(false);
-      statusText.textContent = 'Switched back to Default report format.';
-    });
-
-    saveFormatBtn.addEventListener('click', async () => {
-      const cleaned = stripOuterCodeFence(customFormatInput.value);
-      customFormatInput.value = cleaned;
-      const check = refreshTemplateValidation();
-      if (!check.valid) {
-        formatStatusText.textContent = 'Fix the template error before saving.';
-        return;
-      }
-
-      formatState = {
-        customReportFormat: cleaned,
-        useCustomReportFormat: true
-      };
-      await saveFormatSettings(formatState);
-      refreshFormatIndicators();
-      rerenderLastReportIfPresent();
-      setFormatViewOpen(false);
-      statusText.textContent = 'Custom report format saved and activated!';
-    });
-
-    const onEsc = (e) => {
-      if (e.key === 'Escape') {
-        cleanup();
-      }
-    };
-
-    function cleanup() {
-      document.removeEventListener('keydown', onEsc);
-      closeReportModal();
-    }
-
-    document.addEventListener('keydown', onEsc);
-    closeBtn.addEventListener('click', cleanup);
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) cleanup();
-    });
-
-    campaignInput.addEventListener('input', () => {
-      campaignManuallyEdited = true;
-    });
-
-    function syncCampaignTitle() {
-      if (campaignManuallyEdited && campaignInput.value.trim()) return;
-      const chosen = allLists.filter((l) => selectedIds.has(l.id));
-      const suggested = buildDefaultCampaignTitle(chosen);
-      campaignInput.value = suggested;
-    }
-
-    function updateSelectionSummary() {
-      const count = selectedIds.size;
-      statusText.textContent =
-        count === 0
-          ? 'Select 1 or more call lists.'
-          : `${count} call list${count > 1 ? 's' : ''} selected.`;
-      generateBtn.disabled = count === 0;
-    }
-
-    function renderLists() {
-      const query = searchInput.value.trim().toLowerCase();
-      const filtered = allLists.filter((item) => {
-        if (!query) return true;
-        return (
-          (item.name || '').toLowerCase().includes(query) ||
-          (item.batchName || '').toLowerCase().includes(query)
-        );
-      });
-
-      if (filtered.length === 0) {
-        listContainer.innerHTML = '<div class="scms-list-empty">No matching call lists found.</div>';
-        return;
-      }
-
-      listContainer.innerHTML = '';
-      for (const item of filtered) {
-        const row = document.createElement('label');
-        row.className = 'scms-list-item' + (selectedIds.has(item.id) ? ' is-selected' : '');
-
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = selectedIds.has(item.id);
-        checkbox.addEventListener('change', () => {
-          if (checkbox.checked) {
-            selectedIds.add(item.id);
-          } else {
-            selectedIds.delete(item.id);
-          }
-          row.classList.toggle('is-selected', checkbox.checked);
-          syncCampaignTitle();
-          updateSelectionSummary();
-        });
-
-        const info = document.createElement('div');
-        info.className = 'scms-list-info';
-
-        const titleRow = document.createElement('div');
-        titleRow.className = 'scms-list-title';
-        titleRow.textContent = item.name;
-
-        const metaRow = document.createElement('div');
-        metaRow.className = 'scms-list-meta';
-
-        const batchSpan = document.createElement('span');
-        batchSpan.className = 'scms-tag';
-        batchSpan.textContent = item.batchName || 'No Batch';
-        metaRow.appendChild(batchSpan);
-
-        const statusSpan = document.createElement('span');
-        statusSpan.className =
-          'scms-tag ' + (item.status === 'ACTIVE' ? 'scms-tag-active' : 'scms-tag-muted');
-        statusSpan.textContent = item.status || 'UNKNOWN';
-        metaRow.appendChild(statusSpan);
-
-        if (detectedCounts.has(item.id)) {
-          const hitCount = detectedCounts.get(item.id);
-          const countSpan = document.createElement('span');
-          countSpan.className =
-            'scms-tag ' + (hitCount > 0 ? 'scms-tag-hits' : 'scms-tag-muted');
-          countSpan.textContent = `${hitCount} calls on date`;
-          metaRow.appendChild(countSpan);
-        }
-
-        info.appendChild(titleRow);
-        info.appendChild(metaRow);
-        row.appendChild(checkbox);
-        row.appendChild(info);
-        listContainer.appendChild(row);
-      }
-    }
-
-    searchInput.addEventListener('input', renderLists);
-
-    dateInput.addEventListener('change', () => {
-      detectedCounts.clear();
-      renderLists();
-    });
-
-    autoDetectBtn.addEventListener('click', async () => {
-      const activeLists = allLists.filter((l) => l.status === 'ACTIVE');
-      if (activeLists.length === 0) return;
-
-      autoDetectBtn.disabled = true;
-      autoDetectBtn.textContent = 'Scanning...';
-      statusText.textContent = `Scanning ${activeLists.length} active lists...`;
-
-      const filterOpts = {
-        dateKey: dateInput.value,
-        callerId: currentUser.id,
-        callerName: callerInput.value.trim(),
-        onlyMyCalls: onlyMyCallsInput.checked
-      };
-
-      try {
-        // Scan in small batches to avoid overloading the server
-        for (let i = 0; i < activeLists.length; i += 4) {
-          const batch = activeLists.slice(i, i + 4);
-          const results = await Promise.allSettled(
-            batch.map((l) => fetchCallListDetail(l.id, true))
-          );
-
-          batch.forEach((listItem, idx) => {
-            const res = results[idx];
-            if (res.status === 'fulfilled') {
-              const matched = filterStudentsForReport(res.value.students, filterOpts);
-              detectedCounts.set(listItem.id, matched.length);
-              if (matched.length > 0) {
-                selectedIds.add(listItem.id);
-              }
-            }
-          });
-
-          renderLists();
-          syncCampaignTitle();
-          updateSelectionSummary();
-        }
-      } catch (err) {
-        statusText.textContent = `Scan error: ${err.message}`;
-      } finally {
-        autoDetectBtn.disabled = false;
-        autoDetectBtn.textContent = 'Auto-detect called';
-      }
-    });
-
-    copyAgainBtn.addEventListener('click', async () => {
-      const ok = await copyText(previewTextarea.value);
-      copyBadge.textContent = ok ? 'Copied to clipboard!' : 'Copy failed';
-      copyBadge.className = 'scms-copy-badge ' + (ok ? 'is-ok' : 'is-err');
-    });
-
-    generateBtn.addEventListener('click', async () => {
-      const chosenLists = allLists.filter((l) => selectedIds.has(l.id));
-      if (chosenLists.length === 0) return;
-
-      generateBtn.disabled = true;
-      generateBtn.textContent = 'Generating...';
-      statusText.textContent = 'Fetching call records...';
-      copyBadge.textContent = '';
-
-      const filterOpts = {
-        dateKey: dateInput.value,
-        callerId: currentUser.id,
-        callerName: callerInput.value.trim(),
-        onlyMyCalls: onlyMyCallsInput.checked
-      };
-
-      try {
-        const detailResults = await Promise.all(
-          chosenLists.map(async (listItem) => {
-            const { detail, students } = await fetchCallListDetail(listItem.id, true);
-            const stats = computeCategoryStats(
-              detail?.name || listItem.name,
-              detail?.batchName || listItem.batchName,
-              students,
-              filterOpts
-            );
-            detectedCounts.set(listItem.id, stats.totalCalls);
-            return stats;
-          })
-        );
-
-        renderLists();
-
-        lastReportPayload = {
-          campaignTitle: campaignInput.value.trim() || buildDefaultCampaignTitle(chosenLists),
-          dateKey: dateInput.value,
-          callerName: callerInput.value.trim() || currentUser.name,
-          categories: detailResults
-        };
-
-        const activeTemplate =
-          formatState.useCustomReportFormat && formatState.customReportFormat.trim()
-            ? formatState.customReportFormat
-            : null;
-
-        const report = generateReportText({
-          ...lastReportPayload,
-          customTemplate: activeTemplate
-        });
-
-        previewTextarea.value = report;
-        previewWrap.hidden = false;
-
-        // Save custom campaign title per selected list set for convenience
+      },
+      async loadRememberedCampaignTitle(chosenItems) {
         try {
-          const comboKey = chosenLists
-            .map((l) => l.id)
-            .sort()
-            .join('|');
-          if (chrome?.storage?.local && campaignInput.value.trim()) {
+          if (!chrome?.storage?.local || chosenItems.length === 0) return null;
+          const comboKey = chosenItems.map((l) => l.id).sort().join('|');
+          return await new Promise((resolve) => {
+            chrome.storage.local.get({ campaignAliases: {} }, (res) => {
+              resolve(res.campaignAliases?.[comboKey] || null);
+            });
+          });
+        } catch (_) {
+          return null;
+        }
+      },
+      async scanItemCount(item, filterOpts) {
+        const { students } = await fetchCallListDetail(item.id, true);
+        return filterStudentsForReport(students, filterOpts).length;
+      },
+      async fetchItemStats(item, filterOpts) {
+        const { detail, students } = await fetchCallListDetail(item.id, true);
+        const matched = filterStudentsForReport(students, filterOpts);
+        const records = matched.map((s) => {
+          const outcomeKey = normalizeOutcomeKey(s);
+          const meta = resolveOutcomeMeta(outcomeKey, s);
+          return {
+            callStatus: s.callStatus,
+            outcomeKey,
+            shortcutKey: outcomeKey,
+            outcomeLabel: meta.label,
+            outcomeEmoji: meta.emoji
+          };
+        });
+        return S.aggregateCategoryCalls(
+          detail?.name || item.name,
+          detail?.batchName || item.batchName,
+          records
+        );
+      },
+      onAfterGenerate({ chosenItems, campaignTitle }) {
+        try {
+          const comboKey = chosenItems.map((l) => l.id).sort().join('|');
+          if (chrome?.storage?.local && campaignTitle) {
             chrome.storage.local.get({ campaignAliases: {} }, (res) => {
               const aliases = res.campaignAliases || {};
-              aliases[comboKey] = campaignInput.value.trim();
+              aliases[comboKey] = campaignTitle;
               chrome.storage.local.set({ campaignAliases: aliases });
             });
           }
         } catch (_) {
           // Ignore storage error
         }
-
-        const copied = await copyText(report);
-        copyAgainBtn.hidden = false;
-        copyBadge.textContent = copied ? '✅ Copied to clipboard!' : '⚠️ Click Copy Again';
-        copyBadge.className = 'scms-copy-badge ' + (copied ? 'is-ok' : 'is-err');
-
-        const totalCalls = detailResults.reduce((sum, c) => sum + c.totalCalls, 0);
-        statusText.textContent =
-          totalCalls > 0
-            ? `Done! ${totalCalls} calls summarized and copied.`
-            : `Report generated (0 calls found for ${formatDisplayDate(dateInput.value)}).`;
-      } catch (err) {
-        statusText.textContent = `Error: ${err.message}`;
-      } finally {
-        generateBtn.disabled = selectedIds.size === 0;
-        generateBtn.textContent = 'Generate & Copy Report';
       }
     });
-
-    // Load initial data
-    loadFormatSettings().then((loadedFormat) => {
-      formatState = loadedFormat;
-      if (loadedFormat.customReportFormat) {
-        customFormatInput.value = loadedFormat.customReportFormat;
-      }
-      refreshFormatIndicators();
-    });
-
-    try {
-      const [{ lists, callers }, user] = await Promise.all([
-        fetchCallLists(true),
-        fetchCurrentUser(cachedCallers)
-      ]);
-
-      allLists = lists;
-      currentUser = user.id
-        ? user
-        : await fetchCurrentUser(callers);
-
-      callerInput.value = currentUser.name || '';
-
-      // Pre-select current call list if the user is viewing /call-lists/<uuid>
-      const pathMatch = window.location.pathname.match(/\/call-lists\/([0-9a-f-]{36})/i);
-      if (pathMatch && allLists.some((l) => l.id === pathMatch[1])) {
-        selectedIds.add(pathMatch[1]);
-      }
-
-      // Restore remembered campaign title if matching combo exists
-      try {
-        if (chrome?.storage?.local && selectedIds.size > 0) {
-          const comboKey = Array.from(selectedIds).sort().join('|');
-          chrome.storage.local.get({ campaignAliases: {} }, (res) => {
-            const saved = res.campaignAliases?.[comboKey];
-            if (saved && !campaignManuallyEdited) {
-              campaignInput.value = saved;
-            }
-          });
-        }
-      } catch (_) {
-        // Ignore
-      }
-
-      renderLists();
-      syncCampaignTitle();
-      updateSelectionSummary();
-    } catch (err) {
-      listContainer.innerHTML = `<div class="scms-list-empty">Failed to load call lists: ${err.message}</div>`;
-      statusText.textContent = 'Make sure you are signed in to SCMS.';
-      generateBtn.disabled = true;
-    }
   }
 
-  // Listen for open command from extension popup
   if (chrome?.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg && msg.type === 'OPEN_REPORT_MODAL') {
-        openReportModal();
+        openScmsReportModal();
         sendResponse({ ok: true });
       }
     });
   }
 
+  let liveRefreshTimer = null;
+  let isRefreshingLive = false;
+
+  async function refreshScmsLiveProgress() {
+    if (isRefreshingLive) return;
+    isRefreshingLive = true;
+    try {
+      const [{ lists, callers }, user] = await Promise.all([
+        fetchCallLists(false),
+        fetchCurrentUser(cachedCallers)
+      ]);
+      const resolvedUser = user.id ? user : await fetchCurrentUser(callers);
+      const activeLists = lists.filter((l) => l.status === 'ACTIVE');
+      const todayKey = S.getTodayDateKey();
+
+      let totalCalls = 0;
+      let totalAnswered = 0;
+
+      for (let i = 0; i < activeLists.length; i += 4) {
+        const batch = activeLists.slice(i, i + 4);
+        const results = await Promise.allSettled(
+          batch.map((l) => fetchCallListDetail(l.id, true))
+        );
+        for (const res of results) {
+          if (res.status !== 'fulfilled') continue;
+          const matched = filterStudentsForReport(res.value.students, {
+            dateKey: todayKey,
+            callerId: resolvedUser.id,
+            callerName: resolvedUser.name,
+            filterEnabled: true
+          });
+          totalCalls += matched.length;
+          for (const s of matched) {
+            if (String(s.callStatus || '').toUpperCase() === 'ANSWERED') {
+              totalAnswered += 1;
+            }
+          }
+        }
+      }
+
+      await S.saveDailyProgress('scms', {
+        dateKey: todayKey,
+        totalCalls,
+        answered: totalAnswered
+      });
+    } catch (_) {
+      // Ignore background live refresh errors
+    } finally {
+      isRefreshingLive = false;
+    }
+  }
+
+  function scheduleScmsLiveRefresh(delayMs = 2600) {
+    if (liveRefreshTimer) clearTimeout(liveRefreshTimer);
+    liveRefreshTimer = setTimeout(() => {
+      refreshScmsLiveProgress();
+    }, delayMs);
+  }
+
+  function ensureScmsWidgets() {
+    S.ensureFab(openScmsReportModal);
+    S.ensureTargetHud({
+      source: 'scms',
+      onRefresh: refreshScmsLiveProgress,
+      onOpenModal: openScmsReportModal
+    });
+  }
+
   function init() {
-    ensureFab();
-    // Keep FAB present across client-side navigations
+    ensureScmsWidgets();
     const observer = new MutationObserver(() => {
-      if (!document.getElementById(FAB_ID)) {
-        ensureFab();
+      if (!document.getElementById(S.FAB_ID) || !document.getElementById('scms-target-hud')) {
+        ensureScmsWidgets();
       }
     });
     if (document.body) {
       observer.observe(document.body, { childList: true });
     }
+
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (
+          e.target instanceof Element &&
+          e.target.closest(`#${S.BACKDROP_ID}, #${S.FAB_ID}, #scms-target-hud`)
+        ) {
+          return;
+        }
+        scheduleScmsLiveRefresh(2600);
+      },
+      true
+    );
+
+    scheduleScmsLiveRefresh(1200);
   }
 
   if (document.readyState === 'loading') {
